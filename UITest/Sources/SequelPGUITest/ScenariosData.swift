@@ -1,3 +1,5 @@
+import AppKit
+import ApplicationServices
 import Foundation
 
 /// Browsing objects: navigator, Structure, Content, Definition, Diagram;
@@ -34,6 +36,45 @@ extension Scenarios {
                 try ui.step("diagram opens") {
                     try ui.mode("Diagram")
                     try ui.expect(Query(value: "people", partial: true), timeout: 15)
+                }
+            },
+
+            Scenario(
+                name: "edit-structure",
+                summary: "double-click edits a column, and changing cells discards the draft",
+                setupSQL: [
+                    "DROP TABLE IF EXISTS qa.ui_structure",
+                    "CREATE TABLE qa.ui_structure (old_name text, other_column integer)",
+                ],
+                requiresForeground: true
+            ) { ui in
+                try ui.step("open Structure") {
+                    try ui.connect("PG18 scram")
+                    try ui.expandNavigator(A11yID.Navigator.schema("qa"))
+                    try ui.fill(id: A11yID.Navigator.filter, "ui_structure")
+                    try ui.openObject(schema: "qa", name: "ui_structure")
+                    try ui.mode("Structure")
+                }
+                try ui.step("change cells without saving the draft") {
+                    try ui.clickStructureCell("old_name", count: 1)
+                    try ui.expect(ui.session.focused?.value != "old_name", "Single click should not open the column editor")
+                    try ui.clickStructureCell("old_name")
+                    try ui.replaceColumnName("old_name", with: "discarded_name")
+                    try ui.clickStructureCell("other_column")
+                    try ui.replaceColumnName("other_column", with: "also_discarded")
+                    try ui.key("escape")
+                }
+                try ui.step("Return saves only the active column") {
+                    try ui.clickStructureCell("old_name")
+                    try ui.replaceColumnName("old_name", with: "new_name")
+                    try ui.key("return")
+                    try ui.expect(.text("new_name"))
+                    let columnNames = try ui.scalar("""
+                        SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
+                        FROM information_schema.columns
+                        WHERE table_schema = 'qa' AND table_name = 'ui_structure'
+                        """)
+                    try ui.expectEqual(columnNames, "new_name,other_column", "column names in PostgreSQL")
                 }
             },
 
@@ -86,6 +127,38 @@ extension Scenarios {
 }
 
 extension ScenarioContext {
+    fileprivate func clickStructureCell(_ cellText: String, count: Int = 2) throws {
+        let application = NSRunningApplication(processIdentifier: session.pid)
+        if application?.isActive == false { application?.activate() }
+        try session.waitUntil("the foreground test window") {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid
+        }
+        let frame = try expect(.text(cellText)).frame
+        guard !frame.isEmpty else { throw Failure("No visible frame for \(cellText)") }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+
+        for click in 1...count {
+            for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid,
+                      let event = CGEvent(mouseEventSource: nil, mouseType: eventType,
+                                          mouseCursorPosition: point, mouseButton: .left)
+                else { throw Failure("Could not click \(cellText) in the foreground test window") }
+                event.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+                event.post(tap: .cghidEventTap)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            }
+        }
+    }
+
+    fileprivate func replaceColumnName(_ oldName: String, with newName: String) throws {
+        try session.waitUntil("the focused editor for \(oldName)") {
+            session.focused?.role == "AXTextField" && session.focused?.value == oldName
+        }
+        try key("cmd+a")
+        Keys.type(newName, to: session.pid)
+        try session.waitUntil("the draft \(newName)") { session.focused?.value == newName }
+    }
+
     /// Waits for the save-panel stand-in to write a file with `extension`.
     func exportedFile(extension ext: String, timeout: TimeInterval = 10) throws -> String {
         var found: URL?
