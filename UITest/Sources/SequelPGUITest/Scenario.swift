@@ -11,6 +11,8 @@ struct Scenario {
     var setupSQL: [String] = []
     /// Contents of the file the app's open panel "chooses" in this run.
     var openFileContents: String?
+    /// The scenario posts mouse clicks to its visible window.
+    var requiresForeground = false
     let body: @MainActor (ScenarioContext) throws -> Void
 }
 
@@ -181,7 +183,13 @@ struct ScenarioRunner {
     let folder: URL
 
     func run(_ names: [String]) throws -> Int32 {
-        let chosen = names.isEmpty ? Scenarios.all : Scenarios.all.filter { names.contains($0.name) }
+        let chosen = Scenarios.all.filter { scenario in
+            if names.isEmpty { return !scenario.requiresForeground || !Session.inBackground }
+            return names.contains(scenario.name)
+        }
+        if Session.inBackground, let scenario = chosen.first(where: \.requiresForeground) {
+            throw Failure("\(scenario.name) requires SEQUELPG_UITEST_FOREGROUND=1")
+        }
         guard !chosen.isEmpty else { throw Failure("no scenario named \(names); see `list`") }
         guard Cluster.isUp else { throw Failure("test cluster is not running; run `make -C test-db up`") }
         let reportFolder = folder.appending(path: "report")

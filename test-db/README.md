@@ -53,6 +53,8 @@ The pointer, focus and keyboard stay yours, so you can keep working while it run
 
 The terminal needs Accessibility permission: System Settings ▸ Privacy & Security ▸ Accessibility.
 
+The Structure editing regression sends actual mouse clicks and requires the test window in front. Run it with `SEQUELPG_UITEST_FOREGROUND=1 make -C test-db test-ui ONLY=edit-structure`. Keep the test window active while it runs.
+
 Interactive exploration uses the same driver:
 
 ```bash
