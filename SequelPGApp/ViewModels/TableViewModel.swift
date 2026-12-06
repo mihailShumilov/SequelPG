@@ -47,7 +47,7 @@ enum FilterOperator: String, CaseIterable {
     var isLoadingContent = false
     var currentPage = 0
     var pageSize = 50
-    var approximateRowCount: Int64 = 0
+    var approximateRowCount: Int64? = 0
     var selectedObjectName: String?
     var selectedObjectColumnCount = 0
     var selectedRowIndex: Int?
@@ -71,7 +71,14 @@ enum FilterOperator: String, CaseIterable {
 
     var totalPages: Int {
         guard pageSize > 0 else { return 0 }
+        guard let approximateRowCount else {
+            return currentPage + (contentResult?.rowCount == pageSize ? 2 : 1)
+        }
         return max(1, Int(ceil(Double(approximateRowCount) / Double(pageSize))))
+    }
+
+    var rowCountLabel: String {
+        approximateRowCount.map { "≈ \($0.formatted()) rows" } ?? "— rows"
     }
 
     var pageSizeOptions: [Int] { [50, 100, 200] }

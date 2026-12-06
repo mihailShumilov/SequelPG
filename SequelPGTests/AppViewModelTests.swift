@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import SequelPG
 
@@ -65,6 +66,10 @@ actor MockDatabaseClient: PostgresClientProtocol {
     var stubbedPrimaryKeys: [String] = ["id"]
     var shouldThrowOnGetPrimaryKeys = false
     var stubbedApproximateRowCount: Int64 = 42
+    private var rowCountGate: AsyncStream<Void>?
+
+    func holdRowCount(until gate: AsyncStream<Void>) { rowCountGate = gate }
+
     var stubbedQueryResult = QueryResult(
         columns: ["id", "name"],
         rows: [[.text("1"), .text("Alice")], [.text("2"), .text("Bob")]],
@@ -76,6 +81,13 @@ actor MockDatabaseClient: PostgresClientProtocol {
     /// Optional per-call handler: receives the SQL and returns a result or throws.
     /// When set, overrides shouldThrowOnRunQuery and stubbedQueryResult.
     var runQueryHandler: (@Sendable (String) throws -> QueryResult)?
+    private var nextContentQueryGate: AsyncStream<Void>?
+    private var onContentQueryStarted: (@Sendable () -> Void)?
+
+    func holdNextContentQuery(until gate: AsyncStream<Void>, onStart: @escaping @Sendable () -> Void) {
+        nextContentQueryGate = gate
+        onContentQueryStarted = onStart
+    }
 
     var isConnected: Bool { connected }
 
@@ -102,6 +114,13 @@ actor MockDatabaseClient: PostgresClientProtocol {
         lastRunQuerySQL = sql
         lastRunQueryMaxRows = maxRows
         allRunQuerySQLs.append(sql)
+        if sql.hasPrefix("SELECT *"), let nextContentQueryGate {
+            self.nextContentQueryGate = nil
+            onContentQueryStarted?()
+            onContentQueryStarted = nil
+            for await _ in nextContentQueryGate { break }
+            try Task.checkCancellation()
+        }
         if let handler = runQueryHandler {
             return try handler(sql)
         }
@@ -188,6 +207,10 @@ actor MockDatabaseClient: PostgresClientProtocol {
     }
 
     func getApproximateRowCount(schema: String, table: String) async throws -> Int64 {
+        if let rowCountGate {
+            for await _ in rowCountGate { break }
+            try Task.checkCancellation()
+        }
         if shouldThrowOnGetApproximateRowCount { throw AppError.queryFailed("mock count error") }
         return stubbedApproximateRowCount
     }
@@ -663,11 +686,32 @@ final class AppViewModelTests: AppViewModelTestCase {
         XCTAssertEqual(vm.tableVM.columns[1].name, "name")
     }
 
-    func testSelectObjectLoadsApproximateRowCount() async {
+    func testOpeningContentDoesNotWaitForRowCount() async {
         await makeConnectedVM()
+        vm.selectedTab = .content
+        let (gate, continuation) = AsyncStream<Void>.makeStream()
+        await mockDB.holdRowCount(until: gate)
+        defer { continuation.finish() }
         let object = DBObject(schema: "public", name: "users", type: .table)
 
-        await vm.selectObject(object)
+        let opened = expectation(description: "Content loaded with row count suspended")
+        let openTask = Task {
+            await vm.selectObject(object)
+            opened.fulfill()
+        }
+        await fulfillment(of: [opened], timeout: 2)
+        XCTAssertEqual(vm.tableVM.contentResult?.rowCount, 2)
+        XCTAssertNil(vm.tableVM.approximateRowCount)
+
+        let countUpdated = expectation(description: "Background row count published")
+        withObservationTracking {
+            _ = vm.tableVM.approximateRowCount
+        } onChange: {
+            countUpdated.fulfill()
+        }
+        continuation.finish()
+        await openTask.value
+        await fulfillment(of: [countUpdated], timeout: 2)
 
         XCTAssertEqual(vm.tableVM.approximateRowCount, 42)
     }
@@ -711,6 +755,31 @@ final class AppViewModelTests: AppViewModelTestCase {
 
         // Content should have been loaded because tab is .content
         XCTAssertNotNil(vm.tableVM.contentResult)
+        XCTAssertEqual(vm.tableVM.contentResult?.rowCount, 2)
+    }
+
+    func testContentModeSharesAnInFlightFirstPage() async {
+        await makeConnectedVM()
+        await vm.selectObject(DBObject(schema: "public", name: "users", type: .table))
+        let (gate, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let queryStarted = expectation(description: "First Content query in flight")
+        await mockDB.holdNextContentQuery(until: gate) { queryStarted.fulfill() }
+
+        vm.selectedTab = .content
+        await fulfillment(of: [queryStarted], timeout: 2)
+        await vm.loadInitialContentIfNeeded()
+        let pageQueries = await mockDB.getAllRunQuerySQLs().filter { $0.hasPrefix("SELECT *") }
+        XCTAssertEqual(pageQueries.count, 1)
+
+        let contentLoaded = expectation(description: "First page published")
+        withObservationTracking {
+            _ = vm.tableVM.contentResult
+        } onChange: {
+            contentLoaded.fulfill()
+        }
+        continuation.finish()
+        await fulfillment(of: [contentLoaded], timeout: 2)
         XCTAssertEqual(vm.tableVM.contentResult?.rowCount, 2)
     }
 
@@ -1306,7 +1375,6 @@ final class AppViewModelTests: AppViewModelTestCase {
 
         XCTAssertEqual(vm.navigatorVM.selectedObject, table)
         XCTAssertEqual(vm.tableVM.columns.count, 2)
-        XCTAssertEqual(vm.tableVM.approximateRowCount, 42)
         XCTAssertEqual(vm.selectedTab, .structure)
     }
 

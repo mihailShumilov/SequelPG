@@ -162,7 +162,7 @@ struct StructureTabView: View {
             Spacer()
             HStack(spacing: 12) {
                 if obj.type.hasQueryableContent {
-                    Text("≈ \(tableVM.approximateRowCount.formatted()) rows")
+                    Text(tableVM.rowCountLabel)
                 }
                 Text("\(tableVM.columns.count) columns")
                 if !tableVM.partitions.isEmpty {

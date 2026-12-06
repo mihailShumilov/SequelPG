@@ -156,7 +156,13 @@ struct CascadeDeleteBuilder {
     let queryHistoryVM: QueryHistoryViewModel
     let erdVM: ERDViewModel
 
-    var selectedTab: MainTab = .query
+    var selectedTab: MainTab = .query {
+        didSet {
+            if selectedTab == .content, oldValue != selectedTab {
+                requestInitialContent()
+            }
+        }
+    }
     var showInspector = true
     var showQueryHistory = false
     var isConnected = false
@@ -438,6 +444,7 @@ struct CascadeDeleteBuilder {
     }
 
     func disconnect() async {
+        cancelRowCountLoad()
         await dbClient.disconnect()
         isConnected = false
         connectedProfile = nil
@@ -458,7 +465,8 @@ struct CascadeDeleteBuilder {
             return
         }
         isSwitchingDatabase = true
-        defer { isSwitchingDatabase = false }
+        defer { finishDatabaseSwitch() }
+        cancelRowCountLoad()
         do {
             try await dbClient.switchDatabase(to: name, profile: profile, password: connectedPassword, sshPassword: connectedSSHPassword)
 
@@ -506,7 +514,8 @@ struct CascadeDeleteBuilder {
             return
         }
         isSwitchingDatabase = true
-        defer { isSwitchingDatabase = false }
+        defer { finishDatabaseSwitch() }
+        cancelRowCountLoad()
 
         // Switch to the target database, fetch schemas, then always switch back
         do {
@@ -527,6 +536,13 @@ struct CascadeDeleteBuilder {
             navigatorVM.connectedDatabase = currentDb
         } catch {
             errorMessage = "Failed to restore connection to \(currentDb): \(error.localizedDescription)"
+        }
+    }
+
+    private func finishDatabaseSwitch() {
+        isSwitchingDatabase = false
+        if let activeTabId, let object = navigatorVM.selectedObject {
+            loadRowCountIfNeeded(for: activeTabId, object: object)
         }
     }
 
@@ -569,6 +585,7 @@ struct CascadeDeleteBuilder {
             tab.filters = filters
             tab.showFilterBar = true
         }
+        openingTabIDs.insert(tab.id)
         tabs.append(tab)
         activeTabId = tab.id
         trimOldestNonActiveTab()
@@ -578,6 +595,7 @@ struct CascadeDeleteBuilder {
         // an empty tab clears stale columns/contentResult from the previous
         // tab without snapshotting them again.
         tableVM.clear()
+        tableVM.approximateRowCount = tab.approximateRowCount
         tableVM.filters = tab.filters
         tableVM.showFilterBar = tab.showFilterBar
         tableVM.selectedObjectName = object.name
@@ -586,25 +604,15 @@ struct CascadeDeleteBuilder {
         }
         adjustSubTabForObjectType(object, isFirstOpen: isFirstOpen)
 
-        await loadObjectMetadata(object)
-
-        // Now that columns are loaded, materialize the WHERE clause for any
-        // pre-supplied filters (FK navigation uses this path).
-        if let filters, !filters.isEmpty {
-            tableVM.activeFilterSQL = filters.compactMap { buildFilterCondition($0, columns: tableVM.columns) }
-                .joined(separator: " AND ")
-        }
-
-        snapshotIntoActiveTab()
-
-        if selectedTab == .content, object.type.hasQueryableContent {
-            await loadContentPage()
-            snapshotIntoActiveTab()
-        }
+        await loadObjectMetadata(object, tabID: tab.id, filters: filters)
+        openingTabIDs.remove(tab.id)
+        guard activeTabId == tab.id else { return }
+        await loadInitialContentIfNeeded()
+        guard activeTabId == tab.id else { return }
+        loadRowCountIfNeeded(for: tab.id, object: object)
     }
 
-    /// Activates an existing tab without any DB calls — the swap is purely an
-    /// in-memory state move from the outgoing tab's snapshot into `tableVM`.
+    /// Restores the tab's cached state and resumes its count if needed.
     func activateTab(_ id: UUID) {
         guard activeTabId != id else { return }
         guard let tab = tabs.first(where: { $0.id == id }) else { return }
@@ -612,6 +620,8 @@ struct CascadeDeleteBuilder {
         snapshotIntoActiveTab()
         activeTabId = id
         restoreFromTab(tab)
+        requestInitialContent()
+        loadRowCountIfNeeded(for: id, object: tab.dbObject)
     }
 
     /// Closes a tab. When closing the active tab, activates the neighbor to
@@ -636,6 +646,8 @@ struct CascadeDeleteBuilder {
         let neighbor = tabs[newIdx]
         activeTabId = neighbor.id
         restoreFromTab(neighbor)
+        requestInitialContent()
+        loadRowCountIfNeeded(for: neighbor.id, object: neighbor.dbObject)
     }
 
     /// Closes every tab except `id`, which becomes (or stays) the active tab.
@@ -752,31 +764,24 @@ struct CascadeDeleteBuilder {
         queryVM.invalidateSortCache()
     }
 
-    /// Loads columns, row count, and per-table extras for the active tab's
+    /// Loads columns and per-table extras for the opening tab's
     /// object. Errors land in `errorMessage` rather than throwing so a single
     /// missing catalog query doesn't abandon the whole open.
-    private func loadObjectMetadata(_ object: DBObject) async {
+    private func loadObjectMetadata(_ object: DBObject, tabID: UUID, filters: [ContentFilter]?) async {
         do {
             let columns = try await dbClient.getColumns(
                 schema: object.schema,
                 table: object.name
             )
-            tableVM.setColumns(columns)
-            tableVM.selectedObjectColumnCount = columns.count
-
-            // getApproximateRowCount falls back to SELECT COUNT(*) when
-            // pg_class.reltuples is -1 (no ANALYZE yet). That fallback errors
-            // for non-relation objects (composite types, sequences, …) with
-            // "cannot open relation". Skip the lookup entirely there — there
-            // are no rows to report anyway.
-            if object.type.hasQueryableContent {
-                let approxRows = try await dbClient.getApproximateRowCount(
-                    schema: object.schema,
-                    table: object.name
-                )
-                tableVM.approximateRowCount = approxRows
-            } else {
-                tableVM.approximateRowCount = 0
+            guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+            let filterSQL = filters?.compactMap { buildFilterCondition($0, columns: columns) }
+                .joined(separator: " AND ")
+            tabs[index].columns = columns
+            if let filterSQL { tabs[index].activeFilterSQL = filterSQL }
+            if activeTabId == tabID {
+                tableVM.setColumns(columns)
+                tableVM.selectedObjectColumnCount = columns.count
+                if let filterSQL { tableVM.activeFilterSQL = filterSQL }
             }
 
             // Fetch per-table extras only for tables / partitioned tables; views
@@ -786,17 +791,21 @@ struct CascadeDeleteBuilder {
                 async let cons = dbClient.listConstraints(schema: object.schema, table: object.name)
                 async let trg = dbClient.listTriggers(schema: object.schema, table: object.name)
                 async let parts = dbClient.listPartitions(schema: object.schema, table: object.name)
-                do {
-                    tableVM.indexes = try await idx
-                    tableVM.constraints = try await cons
-                    tableVM.triggers = try await trg
-                    tableVM.partitions = try await parts
-                } catch {
-                    errorMessage = error.localizedDescription
+                let (indexes, constraints, triggers, partitions) = try await (idx, cons, trg, parts)
+                guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+                tabs[index].indexes = indexes
+                tabs[index].constraints = constraints
+                tabs[index].triggers = triggers
+                tabs[index].partitions = partitions
+                if activeTabId == tabID {
+                    tableVM.indexes = indexes
+                    tableVM.constraints = constraints
+                    tableVM.triggers = triggers
+                    tableVM.partitions = partitions
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            if activeTabId == tabID { errorMessage = error.localizedDescription }
         }
     }
 
@@ -850,6 +859,9 @@ struct CascadeDeleteBuilder {
     /// fetch instead of racing it.
     @ObservationIgnored private var contentLoadTask: Task<Void, Never>?
 
+    @ObservationIgnored private var openingTabIDs: Set<UUID> = []
+    @ObservationIgnored private var rowCountTask: Task<Void, Never>?
+
     /// Monotonic token identifying the latest content load. Loads compare
     /// their captured token before writing into `tableVM`, so a stale fetch
     /// (superseded by a newer one, or finishing after a tab switch) can't
@@ -859,6 +871,7 @@ struct CascadeDeleteBuilder {
     /// Fire-and-forget entry point for content reloads (filters, sorting,
     /// pagination, page-size changes). Cancels any in-flight load first.
     func reloadContentPage() {
+        if let activeTabId, openingTabIDs.contains(activeTabId) { return }
         contentLoadTask?.cancel()
         contentLoadTask = Task { await loadContentPage() }
     }
@@ -870,14 +883,60 @@ struct CascadeDeleteBuilder {
         contentLoadTask?.cancel()
         contentLoadTask = nil
         contentLoadGeneration &+= 1
+        tableVM.isLoadingContent = false
+        cancelRowCountLoad()
+    }
+
+    private func requestInitialContent() {
+        guard selectedTab == .content, let activeTabId else { return }
+        Task { [weak self] in
+            guard let self, self.activeTabId == activeTabId else { return }
+            await self.loadInitialContentIfNeeded()
+        }
+    }
+
+    /// Opening an object, restoring a tab and switching to Content all use
+    /// this path. Wait for columns and FK filters before requesting rows.
+    func loadInitialContentIfNeeded() async {
+        guard let activeTabId, !openingTabIDs.contains(activeTabId),
+              !Task.isCancelled, selectedTab == .content,
+              let tab = tabs.first(where: { $0.id == activeTabId }),
+              tab.dbObject == navigatorVM.selectedObject,
+              tableVM.contentResult == nil, !tableVM.isLoadingContent
+        else { return }
+        await loadContentPage()
+    }
+
+    private func cancelRowCountLoad() {
+        rowCountTask?.cancel()
+        rowCountTask = nil
+    }
+
+    private func loadRowCountIfNeeded(for tabID: UUID, object: DBObject) {
+        guard !isSwitchingDatabase, rowCountTask == nil, !openingTabIDs.contains(tabID),
+              object.type.hasQueryableContent, tableVM.approximateRowCount == nil
+        else { return }
+        let client = dbClient
+        rowCountTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                let count = try await client.getApproximateRowCount(schema: object.schema, table: object.name)
+                guard !Task.isCancelled, let self, self.activeTabId == tabID else { return }
+                self.rowCountTask = nil
+                if self.tableVM.approximateRowCount == nil {
+                    self.tableVM.approximateRowCount = count
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.activeTabId == tabID else { return }
+                self.rowCountTask = nil
+                Log.db.warning("Could not load row count: \(error.localizedDescription)")
+            }
+        }
     }
 
     func loadContentPage() async {
         guard let object = navigatorVM.selectedObject else { return }
-        // Defensive: callers (ContentTabView .task / .onChange, pagination,
-        // post-edit refresh) should already gate on this, but a stray call
-        // for a type / function / sequence would surface a confusing
-        // "cannot open relation" from PG.
+        // Types, functions, and sequences cannot be queried as relations.
         guard object.type.hasQueryableContent else { return }
 
         contentLoadGeneration &+= 1

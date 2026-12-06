@@ -30,7 +30,7 @@ struct InspectorView: View {
                                     .font(.system(.body, design: .monospaced))
                                     .textSelection(.enabled)
                             }
-                            LabeledContent("Rows", value: "≈ \(tableVM.approximateRowCount.formatted())")
+                            LabeledContent("Rows", value: tableVM.approximateRowCount.map { "≈ \($0.formatted())" } ?? "—")
                             LabeledContent("Columns", value: "\(tableVM.selectedObjectColumnCount)")
                         }
                     }

@@ -83,27 +83,6 @@ struct ContentTabView: View {
             }
         }
         .background(Theme.bg)
-        .task {
-            if let obj = navigatorVM.selectedObject,
-               obj.type.hasQueryableContent,
-               tableVM.contentResult == nil
-            {
-                await appVM.loadContentPage()
-            }
-        }
-        .onChange(of: navigatorVM.selectedObject) { _, _ in
-            // Only auto-load when there's no cached content for the (now) active
-            // tab. Switching between tabs restores their cached contentResult via
-            // AppViewModel.activateTab, so re-fetching here would silently reload
-            // every tab swap and discard pagination/sort state.
-            if let obj = navigatorVM.selectedObject,
-               obj.type.hasQueryableContent,
-               appVM.selectedTab == .content,
-               tableVM.contentResult == nil
-            {
-                appVM.reloadContentPage()
-            }
-        }
         .sheet(isPresented: Binding(
             get: { tableVM.isInsertingRow },
             set: { if !$0 { appVM.cancelInsertRow() } }
@@ -263,7 +242,6 @@ struct ContentTabView: View {
     // MARK: - Bottom Bar
 
     private var bottomBar: some View {
-        @Bindable var tableVM = tableVM
         let filterActive = tableVM.activeFilterSQL != nil
         return BottomBar {
             Button {
@@ -304,7 +282,15 @@ struct ContentTabView: View {
             .accessibilityLabel("Toggle filter bar")
             .accessibilityIdentifier(A11yID.Content.toggleFilter)
 
-            Picker("Rows per page", selection: $tableVM.pageSize) {
+            Picker("Rows per page", selection: Binding(
+                get: { tableVM.pageSize },
+                set: { size in
+                    tableVM.pageSize = size
+                    tableVM.currentPage = 0
+                    appVM.clearSelectedRow()
+                    appVM.reloadContentPage()
+                }
+            )) {
                 ForEach(tableVM.pageSizeOptions, id: \.self) { size in
                     Text("\(size) rows").tag(size)
                 }
@@ -312,11 +298,6 @@ struct ContentTabView: View {
             .labelsHidden()
             .fixedSize()
             .disabled(tableVM.isInsertingRow)
-            .onChange(of: tableVM.pageSize) { _, _ in
-                tableVM.currentPage = 0
-                appVM.clearSelectedRow()
-                appVM.reloadContentPage()
-            }
 
             Spacer()
 
@@ -334,7 +315,7 @@ struct ContentTabView: View {
 
             PageJumpField(
                 page: tableVM.currentPage + 1,
-                total: tableVM.totalPages,
+                total: tableVM.approximateRowCount == nil ? nil : tableVM.totalPages,
                 onCommit: { newPage in
                     let clamped = max(1, min(tableVM.totalPages, newPage))
                     tableVM.currentPage = clamped - 1
@@ -342,7 +323,7 @@ struct ContentTabView: View {
                     appVM.reloadContentPage()
                 }
             )
-            .disabled(tableVM.totalPages <= 1 || tableVM.isInsertingRow)
+            .disabled(tableVM.approximateRowCount == nil || tableVM.totalPages <= 1 || tableVM.isInsertingRow)
 
             Button {
                 tableVM.currentPage = min(tableVM.totalPages - 1, tableVM.currentPage + 1)
@@ -351,7 +332,8 @@ struct ContentTabView: View {
             } label: {
                 Image(systemName: "chevron.right")
             }
-            .disabled(tableVM.currentPage >= tableVM.totalPages - 1 || tableVM.isInsertingRow)
+            .disabled(tableVM.currentPage >= tableVM.totalPages - 1 || tableVM.isInsertingRow
+                || (tableVM.approximateRowCount == nil && tableVM.isLoadingContent))
             .help("Next page")
             .accessibilityLabel("Next page")
             .accessibilityIdentifier(A11yID.Content.nextPage)
@@ -371,11 +353,11 @@ struct ContentTabView: View {
                 defaultFileName: tableVM.selectedObjectName ?? "table"
             )
 
-            Text("≈ \(tableVM.approximateRowCount.formatted()) rows")
+            Text(tableVM.rowCountLabel)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .accessibilityIdentifier(A11yID.Content.approximateRowCount)
-                .accessibilityLabel("Approximately \(tableVM.approximateRowCount) rows")
+                .accessibilityLabel(tableVM.approximateRowCount.map { "Approximately \($0.formatted()) rows" } ?? "Row count unavailable")
         }
         .buttonStyle(.borderless)
     }
@@ -384,7 +366,7 @@ struct ContentTabView: View {
 /// Editable page number that commits on Enter or blur.
 private struct PageJumpField: View {
     let page: Int
-    let total: Int
+    let total: Int?
     let onCommit: (Int) -> Void
 
     @State private var text: String = ""
@@ -398,7 +380,7 @@ private struct PageJumpField: View {
                 .monospacedDigit()
                 .frame(width: 48)
                 .focused($focused)
-                .accessibilityLabel("Page number. Currently \(page) of \(total). Enter a number and press return to jump.")
+                .accessibilityLabel(total.map { "Page number. Currently \(page) of \($0). Enter a number and press return to jump." } ?? "Page \(page)")
                 .onChange(of: page, initial: true) { _, newValue in
                     if !focused { text = String(newValue) }
                 }
@@ -412,9 +394,11 @@ private struct PageJumpField: View {
                         text = String(page)
                     }
                 }
-            Text("of \(total)")
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+            if let total {
+                Text("of \(total)")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

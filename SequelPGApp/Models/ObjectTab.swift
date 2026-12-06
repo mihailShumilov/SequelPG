@@ -19,7 +19,7 @@ struct ObjectTab: Identifiable, Equatable {
     var partitions: [DBObject]
     var currentPage: Int
     var pageSize: Int
-    var approximateRowCount: Int64
+    var approximateRowCount: Int64?
     var sortColumn: String?
     var sortAscending: Bool
     var filters: [ContentFilter]
@@ -38,7 +38,7 @@ struct ObjectTab: Identifiable, Equatable {
         self.partitions = []
         self.currentPage = 0
         self.pageSize = pageSize
-        self.approximateRowCount = 0
+        self.approximateRowCount = dbObject.type.hasQueryableContent ? nil : 0
         self.sortColumn = nil
         self.sortAscending = true
         self.filters = [ContentFilter()]
