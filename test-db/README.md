@@ -49,9 +49,11 @@ All passwords here are throwaway test values. The ports are bound to 127.0.0.1 o
 - posts keys to the app's process only;
 - screenshots just that window with `screencapture -l`.
 
-The pointer, focus and keyboard stay yours, so you can keep working while it runs.
+The pointer, focus and keyboard stay yours except during `edit-structure`, which uses real clicks.
 
 The terminal needs Accessibility permission: System Settings ▸ Privacy & Security ▸ Accessibility.
+
+A plain `make -C test-db test-ui` skips the foreground-only Structure editing regression. It sends actual mouse clicks and requires the test window in front. Run it with `SEQUELPG_UITEST_FOREGROUND=1 make -C test-db test-ui ONLY=edit-structure`. Keep the test window active while it runs.
 
 Interactive exploration uses the same driver:
 

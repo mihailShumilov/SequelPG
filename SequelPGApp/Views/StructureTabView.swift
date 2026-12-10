@@ -18,12 +18,20 @@ struct StructureTabView: View {
     @State private var dropConfirmTrigger: TriggerInfo?
 
     // Inline editing state
-    @State private var editingField: (columnName: String, field: EditableField)?
+    @State private var editingField: ColumnEdit?
     @State private var editingText: String = ""
-    @FocusState private var editFieldFocused: Bool
+    @FocusState private var focusedEditID: UUID?
 
-    enum EditableField {
+    private enum EditableField {
         case name, type, defaultValue
+    }
+
+    private struct ColumnEdit {
+        let id = UUID()
+        let tabID: UUID?
+        let object: DBObject
+        let columnID: String
+        let field: EditableField
     }
 
     private var isTable: Bool {
@@ -69,6 +77,10 @@ struct StructureTabView: View {
             }
         }
         .background(Theme.bg)
+        .onChange(of: focusedEditID) { old, new in
+            if let old, new == nil { cancelFieldEdit(old) }
+        }
+        .onChange(of: appVM.activeTabId) { _, _ in cancelFieldEdit() }
         .sheet(isPresented: $showAddColumn) {
             AddColumnSheet { name, dataType, nullable, defaultValue in
                 Task { await appVM.addColumn(name: name, dataType: dataType, nullable: nullable, defaultValue: defaultValue) }
@@ -180,10 +192,11 @@ struct StructureTabView: View {
     // MARK: - Columns Section
 
     private var columnsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let edit = editingField
+        return VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Columns", count: tableVM.columns.count) {
                 if isTable {
-                    Text("Double-click a name, type, or default to edit")
+                    Text("Double-click to edit · Return to save · Esc to cancel")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -204,13 +217,13 @@ struct StructureTabView: View {
                                 .foregroundStyle(Theme.amber)
                                 .help("Primary key")
                         }
-                        editableCell(column: col, field: .name, value: col.name)
+                        editableCell(column: col, field: .name, value: col.name, edit: edit)
                     }
                 }
                 .width(min: 120, ideal: 200)
 
                 TableColumn("Type") { col in
-                    editableCell(column: col, field: .type, value: col.dataType)
+                    editableCell(column: col, field: .type, value: col.dataType, edit: edit)
                 }
                 .width(min: 100, ideal: 150)
 
@@ -233,7 +246,7 @@ struct StructureTabView: View {
                 .width(min: 56, ideal: 64, max: 80)
 
                 TableColumn("Default") { col in
-                    editableCell(column: col, field: .defaultValue, value: col.columnDefault ?? "")
+                    editableCell(column: col, field: .defaultValue, value: col.columnDefault ?? "", edit: edit)
                 }
                 .width(min: 100, ideal: 180)
 
@@ -501,69 +514,72 @@ struct StructureTabView: View {
     // MARK: - Inline Editing
 
     @ViewBuilder
-    private func editableCell(column: ColumnInfo, field: EditableField, value: String) -> some View {
+    private func editableCell(column: ColumnInfo, field: EditableField, value: String, edit: ColumnEdit?) -> some View {
         if isTable,
-           let editing = editingField,
-           editing.columnName == column.name,
-           editing.field == field
-        {
+           let edit,
+           edit.columnID == column.id,
+           edit.field == field {
             TextField("", text: $editingText)
                 .textFieldStyle(.plain)
                 .font(.system(.body, design: .monospaced))
-                .focused($editFieldFocused)
-                .onSubmit { commitFieldEdit(column: column, field: field) }
-                .onExitCommand { cancelFieldEdit() }
-                .onChange(of: editFieldFocused) { _, focused in
-                    if !focused { commitFieldEdit(column: column, field: field) }
+                .accessibilityIdentifier(A11yID.Structure.columnEditor)
+                .focused($focusedEditID, equals: edit.id)
+                .onSubmit { commitFieldEdit(edit, column: column, originalValue: value) }
+                .onExitCommand { cancelFieldEdit(edit.id) }
+                .id(edit.id)
+                .onAppear {
+                    // Wait for the cell's text field to attach before requesting focus.
+                    DispatchQueue.main.async {
+                        guard editingField?.id == edit.id else { return }
+                        focusedEditID = edit.id
+                    }
                 }
         } else {
-            Text(value)
+            let noDefault = field == .defaultValue && value.isEmpty
+            Text(noDefault ? "—" : value)
                 .font(.system(.body, design: .monospaced))
-                .foregroundStyle(field == .defaultValue && value.isEmpty ? .tertiary : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(noDefault ? .tertiary : .primary)
+                .accessibilityLabel(noDefault ? "No default" : value)
+                .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                 .contentShape(Rectangle())
-                // Double-click to edit: a single click selects the row, as in
-                // every other macOS table, so a stray click can't start an
-                // ALTER TABLE.
-                .onTapGesture(count: 2) {
-                    guard isTable else { return }
-                    if let prev = editingField,
-                       let prevCol = tableVM.columns.first(where: { $0.name == prev.columnName })
-                    {
-                        commitFieldEdit(column: prevCol, field: prev.field)
-                    }
-                    editingText = value
-                    editingField = (columnName: column.name, field: field)
-                    editFieldFocused = true
-                }
+                .onTapGesture(count: 2) { beginFieldEdit(column: column, field: field, value: value) }
         }
     }
 
-    private func commitFieldEdit(column: ColumnInfo, field: EditableField) {
+    private func beginFieldEdit(column: ColumnInfo, field: EditableField, value: String) {
+        guard let object = navigatorVM.selectedObject, object.type == .table else { return }
+        editingField = ColumnEdit(tabID: appVM.activeTabId, object: object, columnID: column.id, field: field)
+        editingText = value
+    }
+
+    private func commitFieldEdit(_ edit: ColumnEdit, column: ColumnInfo, originalValue: String) {
+        guard editingField?.id == edit.id, edit.tabID == appVM.activeTabId,
+              edit.object == navigatorVM.selectedObject else { return }
         let newValue = editingText.trimmingCharacters(in: .whitespacesAndNewlines)
-        editingField = nil
-        editingText = ""
+        cancelFieldEdit(edit.id)
 
-        switch field {
-        case .name:
-            if !newValue.isEmpty, newValue != column.name {
-                Task { await appVM.renameColumn(oldName: column.name, newName: newValue) }
-            }
-        case .type:
-            if !newValue.isEmpty, newValue != column.dataType {
-                Task { await appVM.changeColumnType(columnName: column.name, newType: newValue) }
-            }
-        case .defaultValue:
-            let oldDefault = column.columnDefault ?? ""
-            if newValue != oldDefault {
-                Task { await appVM.changeColumnDefault(columnName: column.name, newDefault: newValue) }
+        guard newValue != originalValue.trimmingCharacters(in: .whitespacesAndNewlines),
+              !newValue.isEmpty || edit.field == .defaultValue else { return }
+        Task {
+            guard edit.tabID == appVM.activeTabId, edit.object == navigatorVM.selectedObject else { return }
+            switch edit.field {
+            case .name:
+                await appVM.renameColumn(oldName: column.name, newName: newValue)
+            case .type:
+                await appVM.changeColumnType(columnName: column.name, newType: newValue)
+            case .defaultValue:
+                await appVM.changeColumnDefault(columnName: column.name, newDefault: newValue)
             }
         }
     }
 
-    private func cancelFieldEdit() {
+    private func cancelFieldEdit(_ id: UUID? = nil) {
+        if let id, editingField?.id != id {
+            return
+        }
         editingField = nil
         editingText = ""
+        focusedEditID = nil
     }
 }
 
