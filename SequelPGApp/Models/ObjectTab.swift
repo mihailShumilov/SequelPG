@@ -17,6 +17,7 @@ struct ObjectTab: Identifiable, Equatable {
     var indexes: [IndexInfo]
     var triggers: [TriggerInfo]
     var partitions: [DBObject]
+    var contentPageLimitReached = false
     var currentPage: Int
     var pageSize: Int
     var approximateRowCount: Int64?

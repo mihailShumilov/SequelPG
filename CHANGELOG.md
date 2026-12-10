@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Content shows rows while the count is still loading. Page jumps and the page total become available when the count arrives.
+- Changing the page size resets pagination only when you choose a different size.
+
+### Fixed
+- Content keeps each open tab's row count, preserves foreign-key filters when column metadata is unavailable, and keeps the current page if the next page fails to load.
+
 ## [0.4.0] - 2026-11-18
 
 ### Added

@@ -39,7 +39,7 @@ final class TableViewModelTests: XCTestCase {
     }
 
     func testInitialApproximateRowCountIsZero() {
-        XCTAssertEqual(sut.approximateRowCount, 0)
+        XCTAssertNil(sut.approximateRowCount)
     }
 
     func testInitialSelectedObjectNameIsNil() {
@@ -61,6 +61,18 @@ final class TableViewModelTests: XCTestCase {
     // MARK: - totalPages (computed property)
     // Tests the pagination calculation: ceil(approximateRowCount / pageSize), minimum 1.
     // Special case: returns 0 when pageSize is 0 (guard clause).
+
+    func testUnknownCountUsesTheLoadedPageAndStopsAtTheDiscoveredEnd() {
+        sut.approximateRowCount = nil
+        sut.currentPage = 2
+        sut.pageSize = 2
+        sut.setContentResult(makeQueryResult(columns: ["id"], rowCount: 2))
+        XCTAssertEqual(sut.rowCountLabel, "— rows")
+        XCTAssertEqual(sut.totalPages, 4)
+
+        sut.contentPageLimitReached = true
+        XCTAssertEqual(sut.totalPages, 3)
+    }
 
     func testTotalPagesReturnsOneWhenRowCountIsZero() {
         sut.approximateRowCount = 0
@@ -249,10 +261,10 @@ final class TableViewModelTests: XCTestCase {
         XCTAssertEqual(sut.currentPage, 0)
     }
 
-    func testClearResetsApproximateRowCountToZero() {
+    func testClearResetsApproximateRowCountToUnknown() {
         sut.approximateRowCount = 1000
         sut.clear()
-        XCTAssertEqual(sut.approximateRowCount, 0)
+        XCTAssertNil(sut.approximateRowCount)
     }
 
     func testClearResetsSelectedObjectNameToNil() {
@@ -297,7 +309,7 @@ final class TableViewModelTests: XCTestCase {
         XCTAssertNil(sut.contentResult)
         XCTAssertFalse(sut.isLoadingContent)
         XCTAssertEqual(sut.currentPage, 0)
-        XCTAssertEqual(sut.approximateRowCount, 0)
+        XCTAssertNil(sut.approximateRowCount)
         XCTAssertNil(sut.selectedObjectName)
         XCTAssertEqual(sut.selectedObjectColumnCount, 0)
         XCTAssertNil(sut.selectedRowIndex)
@@ -318,7 +330,7 @@ final class TableViewModelTests: XCTestCase {
         XCTAssertNil(sut.contentResult)
         XCTAssertFalse(sut.isLoadingContent)
         XCTAssertEqual(sut.currentPage, 0)
-        XCTAssertEqual(sut.approximateRowCount, 0)
+        XCTAssertNil(sut.approximateRowCount)
         XCTAssertNil(sut.selectedObjectName)
         XCTAssertEqual(sut.selectedObjectColumnCount, 0)
         XCTAssertNil(sut.selectedRowIndex)

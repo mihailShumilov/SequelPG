@@ -285,6 +285,7 @@ struct ContentTabView: View {
             Picker("Rows per page", selection: Binding(
                 get: { tableVM.pageSize },
                 set: { size in
+                    guard size != tableVM.pageSize else { return }
                     tableVM.pageSize = size
                     tableVM.currentPage = 0
                     appVM.clearSelectedRow()
@@ -302,13 +303,11 @@ struct ContentTabView: View {
             Spacer()
 
             Button {
-                tableVM.currentPage = max(0, tableVM.currentPage - 1)
-                appVM.clearSelectedRow()
-                appVM.reloadContentPage()
+                appVM.navigateContentPage(to: tableVM.currentPage - 1)
             } label: {
                 Image(systemName: "chevron.left")
             }
-            .disabled(tableVM.currentPage <= 0 || tableVM.isInsertingRow)
+            .disabled(tableVM.currentPage <= 0 || tableVM.isInsertingRow || tableVM.isLoadingContent)
             .help("Previous page")
             .accessibilityLabel("Previous page")
             .accessibilityIdentifier(A11yID.Content.previousPage)
@@ -317,23 +316,19 @@ struct ContentTabView: View {
                 page: tableVM.currentPage + 1,
                 total: tableVM.approximateRowCount == nil ? nil : tableVM.totalPages,
                 onCommit: { newPage in
-                    let clamped = max(1, min(tableVM.totalPages, newPage))
-                    tableVM.currentPage = clamped - 1
-                    appVM.clearSelectedRow()
-                    appVM.reloadContentPage()
+                    let page = max(1, min(tableVM.totalPages, newPage))
+                    appVM.navigateContentPage(to: page - 1)
                 }
             )
-            .disabled(tableVM.approximateRowCount == nil || tableVM.totalPages <= 1 || tableVM.isInsertingRow)
+            .disabled(tableVM.approximateRowCount == nil || tableVM.totalPages <= 1 || tableVM.isInsertingRow || tableVM.isLoadingContent)
 
             Button {
-                tableVM.currentPage = min(tableVM.totalPages - 1, tableVM.currentPage + 1)
-                appVM.clearSelectedRow()
-                appVM.reloadContentPage()
+                appVM.navigateContentPage(to: tableVM.currentPage + 1)
             } label: {
                 Image(systemName: "chevron.right")
             }
             .disabled(tableVM.currentPage >= tableVM.totalPages - 1 || tableVM.isInsertingRow
-                || (tableVM.approximateRowCount == nil && tableVM.isLoadingContent))
+                || tableVM.isLoadingContent)
             .help("Next page")
             .accessibilityLabel("Next page")
             .accessibilityIdentifier(A11yID.Content.nextPage)
@@ -353,11 +348,11 @@ struct ContentTabView: View {
                 defaultFileName: tableVM.selectedObjectName ?? "table"
             )
 
-            Text(tableVM.rowCountLabel)
+            Text(appVM.isLoadingRowCount ? "Counting rows…" : tableVM.rowCountLabel)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .accessibilityIdentifier(A11yID.Content.approximateRowCount)
-                .accessibilityLabel(tableVM.approximateRowCount.map { "Approximately \($0.formatted()) rows" } ?? "Row count unavailable")
+                .accessibilityLabel(tableVM.approximateRowCount.map { "Approximately \($0.formatted()) rows" } ?? (appVM.isLoadingRowCount ? "Counting rows…" : "Row count unavailable"))
         }
         .buttonStyle(.borderless)
     }
@@ -390,9 +385,9 @@ private struct PageJumpField: View {
                 .onSubmit {
                     if let n = Int(text.trimmingCharacters(in: .whitespaces)) {
                         onCommit(n)
-                    } else {
-                        text = String(page)
                     }
+                    focused = false
+                    text = String(page)
                 }
             if let total {
                 Text("of \(total)")

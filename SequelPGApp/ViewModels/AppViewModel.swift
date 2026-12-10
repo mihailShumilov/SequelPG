@@ -156,6 +156,7 @@ struct CascadeDeleteBuilder {
     let queryHistoryVM: QueryHistoryViewModel
     let erdVM: ERDViewModel
 
+    // Replaces the view’s .task/.onChange so a mode change has one load owner.
     var selectedTab: MainTab = .query {
         didSet {
             if selectedTab == .content, oldValue != selectedTab {
@@ -444,7 +445,7 @@ struct CascadeDeleteBuilder {
     }
 
     func disconnect() async {
-        cancelRowCountLoad()
+        cancelAllRowCountLoads()
         await dbClient.disconnect()
         isConnected = false
         connectedProfile = nil
@@ -466,7 +467,7 @@ struct CascadeDeleteBuilder {
         }
         isSwitchingDatabase = true
         defer { finishDatabaseSwitch() }
-        cancelRowCountLoad()
+        cancelAllRowCountLoads()
         do {
             try await dbClient.switchDatabase(to: name, profile: profile, password: connectedPassword, sshPassword: connectedSSHPassword)
 
@@ -515,7 +516,7 @@ struct CascadeDeleteBuilder {
         }
         isSwitchingDatabase = true
         defer { finishDatabaseSwitch() }
-        cancelRowCountLoad()
+        cancelAllRowCountLoads()
 
         // Switch to the target database, fetch schemas, then always switch back
         do {
@@ -583,6 +584,10 @@ struct CascadeDeleteBuilder {
         var tab = ObjectTab(dbObject: object, pageSize: tableVM.pageSize)
         if let filters, !filters.isEmpty {
             tab.filters = filters
+            // FK navigation names its target columns. Install the filter before
+            // metadata I/O so a failed lookup cannot expose an unfiltered page.
+            let conditions = filters.compactMap { buildFilterCondition($0, columns: []) }
+            if !conditions.isEmpty { tab.activeFilterSQL = conditions.joined(separator: " AND ") }
             tab.showFilterBar = true
         }
         openingTabIDs.insert(tab.id)
@@ -597,6 +602,7 @@ struct CascadeDeleteBuilder {
         tableVM.clear()
         tableVM.approximateRowCount = tab.approximateRowCount
         tableVM.filters = tab.filters
+        tableVM.activeFilterSQL = tab.activeFilterSQL
         tableVM.showFilterBar = tab.showFilterBar
         tableVM.selectedObjectName = object.name
         if navigatorVM.selectedObject != object {
@@ -604,7 +610,7 @@ struct CascadeDeleteBuilder {
         }
         adjustSubTabForObjectType(object, isFirstOpen: isFirstOpen)
 
-        await loadObjectMetadata(object, tabID: tab.id, filters: filters)
+        await loadObjectMetadata(object, tabID: tab.id)
         openingTabIDs.remove(tab.id)
         guard activeTabId == tab.id else { return }
         await loadInitialContentIfNeeded()
@@ -632,6 +638,7 @@ struct CascadeDeleteBuilder {
     func closeTab(_ id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         let wasActive = (activeTabId == id)
+        cancelRowCountLoad(for: id)
         tabs.remove(at: idx)
         guard wasActive else { return }
         invalidateContentLoads()
@@ -654,6 +661,7 @@ struct CascadeDeleteBuilder {
     func closeOtherTabs(except id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         if activeTabId != id { activateTab(id) }
+        for tab in tabs where tab.id != id { cancelRowCountLoad(for: tab.id) }
         tabs.removeAll { $0.id != id }
     }
 
@@ -661,6 +669,7 @@ struct CascadeDeleteBuilder {
     /// database switch — tab state is bound to the connection.
     func closeAllTabs() {
         invalidateContentLoads()
+        cancelAllRowCountLoads()
         tabs.removeAll()
         activeTabId = nil
         tableVM.clear()
@@ -675,6 +684,7 @@ struct CascadeDeleteBuilder {
     private func trimOldestNonActiveTab() {
         while tabs.count > Self.maxOpenTabs {
             guard let victim = tabs.firstIndex(where: { $0.id != activeTabId }) else { break }
+            cancelRowCountLoad(for: tabs[victim].id)
             tabs.remove(at: victim)
         }
     }
@@ -693,6 +703,7 @@ struct CascadeDeleteBuilder {
         tab.triggers = tableVM.triggers
         tab.partitions = tableVM.partitions
         tab.currentPage = tableVM.currentPage
+        tab.contentPageLimitReached = tableVM.contentPageLimitReached
         tab.pageSize = tableVM.pageSize
         tab.approximateRowCount = tableVM.approximateRowCount
         tab.sortColumn = tableVM.sortColumn
@@ -712,6 +723,7 @@ struct CascadeDeleteBuilder {
         tableVM.triggers = tab.triggers
         tableVM.partitions = tab.partitions
         tableVM.currentPage = tab.currentPage
+        tableVM.contentPageLimitReached = tab.contentPageLimitReached
         tableVM.pageSize = tab.pageSize
         tableVM.approximateRowCount = tab.approximateRowCount
         tableVM.sortColumn = tab.sortColumn
@@ -767,21 +779,17 @@ struct CascadeDeleteBuilder {
     /// Loads columns and per-table extras for the opening tab's
     /// object. Errors land in `errorMessage` rather than throwing so a single
     /// missing catalog query doesn't abandon the whole open.
-    private func loadObjectMetadata(_ object: DBObject, tabID: UUID, filters: [ContentFilter]?) async {
+    private func loadObjectMetadata(_ object: DBObject, tabID: UUID) async {
         do {
             let columns = try await dbClient.getColumns(
                 schema: object.schema,
                 table: object.name
             )
             guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-            let filterSQL = filters?.compactMap { buildFilterCondition($0, columns: columns) }
-                .joined(separator: " AND ")
             tabs[index].columns = columns
-            if let filterSQL { tabs[index].activeFilterSQL = filterSQL }
             if activeTabId == tabID {
                 tableVM.setColumns(columns)
                 tableVM.selectedObjectColumnCount = columns.count
-                if let filterSQL { tableVM.activeFilterSQL = filterSQL }
             }
 
             // Fetch per-table extras only for tables / partitioned tables; views
@@ -860,7 +868,7 @@ struct CascadeDeleteBuilder {
     @ObservationIgnored private var contentLoadTask: Task<Void, Never>?
 
     @ObservationIgnored private var openingTabIDs: Set<UUID> = []
-    @ObservationIgnored private var rowCountTask: Task<Void, Never>?
+    private var rowCountTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Monotonic token identifying the latest content load. Loads compare
     /// their captured token before writing into `tableVM`, so a stale fetch
@@ -871,9 +879,24 @@ struct CascadeDeleteBuilder {
     /// Fire-and-forget entry point for content reloads (filters, sorting,
     /// pagination, page-size changes). Cancels any in-flight load first.
     func reloadContentPage() {
+        scheduleContentPage()
+    }
+
+    func navigateContentPage(to page: Int) {
+        guard !tableVM.isLoadingContent, !tableVM.isInsertingRow,
+              page >= 0, page < tableVM.totalPages, page != tableVM.currentPage else { return }
+        scheduleContentPage(requestedPage: page)
+    }
+
+    private func scheduleContentPage(requestedPage: Int? = nil) {
+        guard navigatorVM.selectedObject?.type.hasQueryableContent == true else { return }
         if let activeTabId, openingTabIDs.contains(activeTabId) { return }
+        let checkEnd = requestedPage.map { $0 > tableVM.currentPage } == true
+            && tableVM.approximateRowCount == nil
         contentLoadTask?.cancel()
-        contentLoadTask = Task { await loadContentPage() }
+        contentLoadGeneration &+= 1
+        tableVM.isLoadingContent = true
+        contentLoadTask = Task { await loadContentPage(requestedPage: requestedPage, checkEnd: checkEnd) }
     }
 
     /// Invalidates any in-flight content load. Called on tab switches and
@@ -884,7 +907,6 @@ struct CascadeDeleteBuilder {
         contentLoadTask = nil
         contentLoadGeneration &+= 1
         tableVM.isLoadingContent = false
-        cancelRowCountLoad()
     }
 
     private func requestInitialContent() {
@@ -897,6 +919,7 @@ struct CascadeDeleteBuilder {
 
     /// Opening an object, restoring a tab and switching to Content all use
     /// this path. Wait for columns and FK filters before requesting rows.
+    /// A cached page keeps its pagination and sorting when the tab is restored.
     func loadInitialContentIfNeeded() async {
         guard let activeTabId, !openingTabIDs.contains(activeTabId),
               !Task.isCancelled, selectedTab == .content,
@@ -907,34 +930,58 @@ struct CascadeDeleteBuilder {
         await loadContentPage()
     }
 
-    private func cancelRowCountLoad() {
-        rowCountTask?.cancel()
-        rowCountTask = nil
+    var isLoadingRowCount: Bool {
+        guard let activeTabId else { return false }
+        return rowCountTasks[activeTabId] != nil
+    }
+
+    private func cancelRowCountLoad(for tabID: UUID) {
+        rowCountTasks.removeValue(forKey: tabID)?.cancel()
+    }
+
+    private func cancelAllRowCountLoads() {
+        for task in rowCountTasks.values { task.cancel() }
+        rowCountTasks.removeAll()
     }
 
     private func loadRowCountIfNeeded(for tabID: UUID, object: DBObject) {
-        guard !isSwitchingDatabase, rowCountTask == nil, !openingTabIDs.contains(tabID),
-              object.type.hasQueryableContent, tableVM.approximateRowCount == nil
+        // COUNT(*) cannot open non-relations such as composite types and sequences.
+        guard !isSwitchingDatabase, rowCountTasks[tabID] == nil, !openingTabIDs.contains(tabID),
+              object.type.hasQueryableContent,
+              let tab = tabs.first(where: { $0.id == tabID }),
+              (activeTabId == tabID ? tableVM.approximateRowCount : tab.approximateRowCount) == nil
         else { return }
         let client = dbClient
-        rowCountTask = Task { [weak self] in
+        rowCountTasks[tabID] = Task { [weak self] in
             guard !Task.isCancelled else { return }
+            defer {
+                // A cancelled task may finish after its replacement has started.
+                if !Task.isCancelled { self?.rowCountTasks[tabID] = nil }
+            }
             do {
                 let count = try await client.getApproximateRowCount(schema: object.schema, table: object.name)
-                guard !Task.isCancelled, let self, self.activeTabId == tabID else { return }
-                self.rowCountTask = nil
-                if self.tableVM.approximateRowCount == nil {
-                    self.tableVM.approximateRowCount = count
+                guard !Task.isCancelled, let self,
+                      let index = self.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+                if self.activeTabId == tabID {
+                    if self.tableVM.approximateRowCount == nil { self.tableVM.approximateRowCount = count }
+                    self.tabs[index].approximateRowCount = self.tableVM.approximateRowCount
+                } else if self.tabs[index].approximateRowCount == nil {
+                    self.tabs[index].approximateRowCount = count
                 }
             } catch {
-                guard !Task.isCancelled, let self, self.activeTabId == tabID else { return }
-                self.rowCountTask = nil
-                Log.db.warning("Could not load row count: \(error.localizedDescription)")
+                if !Task.isCancelled {
+                    Log.db.warning("Could not load row count: \(error.localizedDescription)")
+                }
             }
         }
     }
 
     func loadContentPage() async {
+        await loadContentPage(requestedPage: nil, checkEnd: false)
+    }
+
+    private func loadContentPage(requestedPage: Int?, checkEnd: Bool) async {
+        guard !Task.isCancelled else { return }
         guard let object = navigatorVM.selectedObject else { return }
         // Types, functions, and sequences cannot be queried as relations.
         guard object.type.hasQueryableContent else { return }
@@ -945,7 +992,8 @@ struct CascadeDeleteBuilder {
         let schema = quoteIdent(object.schema)
         let table = quoteIdent(object.name)
         let limit = tableVM.pageSize
-        let offset = tableVM.currentPage * tableVM.pageSize
+        let page = requestedPage ?? tableVM.currentPage
+        let offset = page * limit
 
         var sql = "SELECT * FROM \(schema).\(table)"
         if let filterSQL = tableVM.activeFilterSQL {
@@ -975,6 +1023,16 @@ struct CascadeDeleteBuilder {
                 )
             }
 
+            if checkEnd, result.rows.isEmpty {
+                // A full page can be the last one. Keep the rows and page number
+                // the user was looking at when the speculative next page is empty.
+                tableVM.contentPageLimitReached = true
+                tableVM.isLoadingContent = false
+                return
+            }
+            if requestedPage != nil { clearSelectedRow() }
+            tableVM.currentPage = page
+            tableVM.contentPageLimitReached = false
             tableVM.setContentResult(result)
             tableVM.isLoadingContent = false
 
