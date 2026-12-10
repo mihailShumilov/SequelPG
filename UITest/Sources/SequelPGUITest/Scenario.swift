@@ -184,7 +184,13 @@ struct ScenarioRunner {
 
     func run(_ names: [String]) throws -> Int32 {
         let chosen = Scenarios.all.filter { scenario in
-            if names.isEmpty { return !scenario.requiresForeground || !Session.inBackground }
+            if names.isEmpty {
+                if scenario.requiresForeground, Session.inBackground {
+                    print("SKIP \(scenario.name) (needs SEQUELPG_UITEST_FOREGROUND=1)")
+                    return false
+                }
+                return true
+            }
             return names.contains(scenario.name)
         }
         if Session.inBackground, let scenario = chosen.first(where: \.requiresForeground) {

@@ -32,7 +32,10 @@ enum CLI {
             switch command {
             case "run": return try ScenarioRunner(folder: folder).run(arguments)
             case "list":
-                for scenario in Scenarios.all { print("\(scenario.name)\t\(scenario.summary)") }
+                for scenario in Scenarios.all {
+                    let requirement = scenario.requiresForeground ? " (foreground only)" : ""
+                    print("\(scenario.name)\t\(scenario.summary)\(requirement)")
+                }
             case "launch":
                 let profiles = arguments.contains("--seed") ? Scenarios.standardProfiles : []
                 let session = try Session.launch(folder: folder.appending(path: "interactive"), profiles: profiles)

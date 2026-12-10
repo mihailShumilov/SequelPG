@@ -55,26 +55,43 @@ extension Scenarios {
                     try ui.openObject(schema: "qa", name: "ui_structure")
                     try ui.mode("Structure")
                 }
-                try ui.step("change cells without saving the draft") {
+                let columnNamesSQL = """
+                    SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
+                    FROM information_schema.columns
+                    WHERE table_schema = 'qa' AND table_name = 'ui_structure'
+                    """
+                try ui.step("single click leaves the column closed") {
                     try ui.clickStructureCell("old_name", count: 1)
-                    try ui.expect(ui.session.focused?.value != "old_name", "Single click should not open the column editor")
+                    RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.3))
+                    try ui.expect(ui.session.find(.id(A11yID.Structure.columnEditor)).isEmpty,
+                                  "Single click should not open the column editor")
+                }
+                try ui.step("clicking away closes the editor and discards its draft") {
+                    try ui.clickStructureCell("old_name")
+                    try ui.replaceColumnName("old_name", with: "discarded_on_blur")
+                    try ui.clickStructureCell("other_column", count: 1)
+                    try ui.session.waitUntil("the editor closes") {
+                        ui.session.find(.id(A11yID.Structure.columnEditor)).isEmpty
+                    }
+                    try ui.expect(.text("old_name"))
+                    try ui.expectEqual(try Cluster.sql(columnNamesSQL), "old_name,other_column", "column names after focus loss")
+                }
+                try ui.step("change cells and cancel without saving either draft") {
                     try ui.clickStructureCell("old_name")
                     try ui.replaceColumnName("old_name", with: "discarded_name")
                     try ui.clickStructureCell("other_column")
                     try ui.replaceColumnName("other_column", with: "also_discarded")
                     try ui.key("escape")
+                    try ui.expect(.text("old_name"))
+                    try ui.expect(.text("other_column"))
+                    try ui.expectEqual(try Cluster.sql(columnNamesSQL), "old_name,other_column", "column names after Escape")
                 }
                 try ui.step("Return saves only the active column") {
                     try ui.clickStructureCell("old_name")
                     try ui.replaceColumnName("old_name", with: "new_name")
                     try ui.key("return")
                     try ui.expect(.text("new_name"))
-                    let columnNames = try ui.scalar("""
-                        SELECT string_agg(column_name, ',' ORDER BY ordinal_position)
-                        FROM information_schema.columns
-                        WHERE table_schema = 'qa' AND table_name = 'ui_structure'
-                        """)
-                    try ui.expectEqual(columnNames, "new_name,other_column", "column names in PostgreSQL")
+                    try ui.expectEqual(try Cluster.sql(columnNamesSQL), "new_name,other_column", "column names in PostgreSQL")
                 }
             },
 
@@ -138,21 +155,24 @@ extension ScenarioContext {
         let point = CGPoint(x: frame.midX, y: frame.midY)
 
         for click in 1...count {
-            for eventType in [CGEventType.leftMouseDown, .leftMouseUp] {
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid,
-                      let event = CGEvent(mouseEventSource: nil, mouseType: eventType,
-                                          mouseCursorPosition: point, mouseButton: .left)
-                else { throw Failure("Could not click \(cellText) in the foreground test window") }
-                event.setIntegerValueField(.mouseEventClickState, value: Int64(click))
-                event.post(tap: .cghidEventTap)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
-            }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid,
+                  let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                                     mouseCursorPosition: point, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                                   mouseCursorPosition: point, mouseButton: .left)
+            else { throw Failure("Could not click \(cellText) in the foreground test window") }
+            down.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+            up.setIntegerValueField(.mouseEventClickState, value: Int64(click))
+            down.post(tap: .cghidEventTap)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+            up.post(tap: .cghidEventTap)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.06))
         }
     }
 
     fileprivate func replaceColumnName(_ oldName: String, with newName: String) throws {
         try session.waitUntil("the focused editor for \(oldName)") {
-            session.focused?.role == "AXTextField" && session.focused?.value == oldName
+            session.focused?.identifier == A11yID.Structure.columnEditor && session.focused?.value == oldName
         }
         try key("cmd+a")
         Keys.type(newName, to: session.pid)
