@@ -485,6 +485,24 @@ final class CascadeDeleteTests: AppViewModelTestCase {
 
     // MARK: - executeCascadeDelete refreshes content page when source is .content
 
+    func testCascadeStillReloadsWhenCountFailsAfterWrite() async {
+        await makeConnectedVM()
+        setupContentState()
+        vm.tableVM.approximateRowCount = 500
+        await mockDB.setShouldThrowOnGetApproximateRowCount(true)
+        vm.cascadeDeleteContext = CascadeDeleteContext(
+            schema: "public", table: "users", pkValues: [(column: "id", value: .text("1"))],
+            errorMessage: "FK error", source: .content
+        )
+
+        await vm.executeCascadeDelete()
+
+        let queries = await mockDB.getAllRunQuerySQLs()
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNil(vm.tableVM.approximateRowCount)
+        XCTAssertTrue(queries.last?.contains("SELECT * FROM") == true)
+    }
+
     func testExecuteCascadeDeleteRefreshesContentPage() async {
         await makeConnectedVM()
         setupContentState()

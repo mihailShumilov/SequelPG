@@ -319,6 +319,20 @@ final class InsertDeleteTests: AppViewModelTestCase {
         XCTAssertNil(vm.tableVM.selectedRowData)
     }
 
+    func testDeleteStillReloadsWhenCountFailsAfterWrite() async {
+        await makeConnectedVM()
+        setupContentState()
+        vm.tableVM.approximateRowCount = 500
+        await mockDB.setShouldThrowOnGetApproximateRowCount(true)
+
+        await vm.deleteContentRow(rowIndex: 0)
+
+        let queries = await mockDB.getAllRunQuerySQLs()
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNil(vm.tableVM.approximateRowCount)
+        XCTAssertTrue(queries.last?.contains("SELECT * FROM") == true)
+    }
+
     func testDeleteContentRowRefreshesRowCount() async {
         await makeConnectedVM()
         setupContentState()
@@ -675,6 +689,27 @@ final class InsertDeleteTests: AppViewModelTestCase {
         await vm.commitInsertRow()
 
         XCTAssertNil(vm.errorMessage)
+    }
+
+    func testInsertStillReloadsWhenCountFailsAfterWrite() async {
+        await makeConnectedVM()
+        setupContentState()
+        vm.tableVM.approximateRowCount = 500
+        await mockDB.setShouldThrowOnGetApproximateRowCount(true)
+        vm.startInsertRow()
+        vm.tableVM.newRowValues["id"] = "3"
+        vm.tableVM.currentPage = 2
+
+        await vm.commitInsertRow()
+
+        let queries = await mockDB.getAllRunQuerySQLs()
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNil(vm.tableVM.approximateRowCount)
+        XCTAssertFalse(vm.tableVM.isInsertingRow)
+        XCTAssertTrue(vm.tableVM.newRowValues.isEmpty)
+        XCTAssertEqual(vm.tableVM.currentPage, 2)
+        XCTAssertEqual(queries.filter { $0.hasPrefix("INSERT INTO") }.count, 1)
+        XCTAssertTrue(queries.last?.contains("SELECT * FROM") == true)
     }
 
     func testCommitInsertRowRefreshesRowCount() async {
