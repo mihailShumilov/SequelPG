@@ -1622,15 +1622,7 @@ struct CascadeDeleteBuilder {
         switch await performRowMutation(sql: sql) {
         case .success:
             clearSelectedRow()
-            do {
-                let approxRows = try await dbClient.getApproximateRowCount(
-                    schema: object.schema, table: object.name
-                )
-                tableVM.approximateRowCount = approxRows
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            await loadContentPage()
+            await refreshContentAfterWrite(object)
         case .foreignKeyViolation(let msg):
             cascadeDeleteContext = CascadeDeleteContext(
                 schema: object.schema,
@@ -1758,23 +1750,31 @@ struct CascadeDeleteBuilder {
         do {
             _ = try await dbClient.runQuery(sql, maxRows: 0, timeout: Self.defaultQueryTimeout)
             queryHistoryVM.logQuery(sql: sql, source: .system, success: true)
-            // Refresh row count
-            let approxRows = try await dbClient.getApproximateRowCount(
-                schema: object.schema,
-                table: object.name
-            )
-            tableVM.approximateRowCount = approxRows
-            // Navigate to last page to show the new row
-            tableVM.currentPage = max(0, tableVM.totalPages - 1)
-            clearSelectedRow()
-            tableVM.isInsertingRow = false
-            tableVM.newRowValues = [:]
-            await loadContentPage()
         } catch {
             queryHistoryVM.logQuery(sql: sql, source: .system, success: false, errorMessage: error.localizedDescription)
             // Keep insert row visible so user can fix values
             errorMessage = error.localizedDescription
+            return
         }
+
+        clearSelectedRow()
+        tableVM.isInsertingRow = false
+        tableVM.newRowValues = [:]
+        await refreshContentAfterWrite(object, showLastPage: true)
+    }
+
+    // A failed count must never turn a committed write into a retryable error.
+    private func refreshContentAfterWrite(_ object: DBObject, showLastPage: Bool = false) async {
+        let tabID = activeTabId
+        if let tabID { cancelRowCountLoad(for: tabID) }
+        tableVM.approximateRowCount = nil
+        let count = try? await dbClient.getApproximateRowCount(schema: object.schema, table: object.name)
+        guard activeTabId == tabID, navigatorVM.selectedObject == object else { return }
+        tableVM.approximateRowCount = count
+        if showLastPage, count != nil {
+            tableVM.currentPage = max(0, tableVM.totalPages - 1)
+        }
+        await loadContentPage()
     }
 
     func cancelInsertRow() {
@@ -1904,13 +1904,8 @@ struct CascadeDeleteBuilder {
             // Refresh data based on source tab
             if source == .content {
                 if let object = navigatorVM.selectedObject {
-                    let approxRows = try await dbClient.getApproximateRowCount(
-                        schema: object.schema,
-                        table: object.name
-                    )
-                    tableVM.approximateRowCount = approxRows
+                    await refreshContentAfterWrite(object)
                 }
-                await loadContentPage()
             } else if source == .query {
                 await executeQuery(queryVM.queryText)
             }
