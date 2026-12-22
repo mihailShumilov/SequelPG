@@ -1675,8 +1675,7 @@ actor DatabaseClient: PostgresClientProtocol {
     }
 
     /// Runs a single-column name-selecting query and wraps each row in a
-    /// DBObject of the given type. Used for the 7 dedicated `list*` methods
-    /// plus the inline lists inside `listAllSchemaObjects`.
+    /// DBObject of the given type. Used by the dedicated list methods.
     ///
     /// Accepts a `PostgresQuery` so callers bind user-supplied schema/table
     /// names as parameters instead of hand-escaping into the SQL.
@@ -1838,123 +1837,108 @@ actor DatabaseClient: PostgresClientProtocol {
     func listAllSchemaObjects(schema: String) async throws -> SchemaObjects {
         guard let client else { throw AppError.notConnected }
 
-        // Detect server version for version-dependent queries
-        let pgVersion = await detectServerVersion(client: client)
+        let version = await detectServerVersion(client: client)
+        let query = Self.schemaCatalogQuery(schema: schema, version: version)
+        let groups = try await Self.withCatalogSession(client: client) { connection in
+            let rows = try await connection.query(query, logger: connection.logger)
+            var groups: [DBObjectType: [DBObject]] = [:]
+            for try await row in rows {
+                let (kind, name) = try row.decode((String, String).self)
+                guard let type = DBObjectType(rawValue: kind) else {
+                    throw AppError.queryFailed("Unexpected catalog type: \(kind)")
+                }
+                groups[type, default: []].append(DBObject(schema: schema, name: name, type: type))
+            }
+            return groups
+        }
 
-        // Run all queries in parallel. `listX(schema:)` methods use the
-        // per-type cache; the inline queries below pull object types not
-        // exposed by dedicated `list*` APIs, so they hit pg_catalog directly.
-        async let tables = listTables(schema: schema)
-        async let views = listViews(schema: schema)
-        async let matViews = listMaterializedViews(schema: schema)
-        async let functions = listFunctions(schema: schema)
-        async let sequences = listSequences(schema: schema)
-        async let types = listTypes(schema: schema)
-
-        // Version-dependent fragments are server-derived, never user input —
-        // safe to splice via `unescaped:` interpolation.
-        let aggFilter = pgVersion >= 11 ? "p.prokind = 'a'" : "p.proisagg = true"
-        async let aggregates = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT p.proname FROM pg_proc p
-            JOIN pg_namespace n ON p.pronamespace = n.oid
-            WHERE n.nspname = \(schema) AND \(unescaped: aggFilter)
-            ORDER BY p.proname
-            """, type: .aggregate)
-
-        async let collations = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT c.collname FROM pg_collation c
-            JOIN pg_namespace n ON c.collnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY c.collname
-            """, type: .collation)
-
-        async let domains = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT domain_name FROM information_schema.domains
-            WHERE domain_schema = \(schema)
-            ORDER BY domain_name
-            """, type: .domain)
-
-        async let ftsConfigs = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT cfgname FROM pg_ts_config c
-            JOIN pg_namespace n ON c.cfgnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY cfgname
-            """, type: .ftsConfiguration)
-
-        async let ftsDicts = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT dictname FROM pg_ts_dict d
-            JOIN pg_namespace n ON d.dictnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY dictname
-            """, type: .ftsDictionary)
-
-        async let ftsParsers = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT prsname FROM pg_ts_parser p
-            JOIN pg_namespace n ON p.prsnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY prsname
-            """, type: .ftsParser)
-
-        async let ftsTemplates = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT tmplname FROM pg_ts_template t
-            JOIN pg_namespace n ON t.tmplnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY tmplname
-            """, type: .ftsTemplate)
-
-        async let foreignTables = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT c.relname FROM pg_class c
-            JOIN pg_namespace n ON c.relnamespace = n.oid
-            WHERE n.nspname = \(schema) AND c.relkind = 'f'
-            ORDER BY c.relname
-            """, type: .foreignTable)
-
-        async let operators = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT \(unescaped: CatalogSignature.operator) FROM pg_operator o
-            JOIN pg_namespace n ON o.oprnamespace = n.oid
-            WHERE n.nspname = \(schema)
-            ORDER BY 1
-            """, type: .operator, catalogSession: true)
-
-        // PG 11 introduced prokind; earlier versions have neither procedures
-        // nor a reliable way to filter them out. Skip the fetch entirely there.
-        async let procedures: [DBObject] = pgVersion >= 11
-            ? fetchNamedObjects(client: client, schema: schema, query: """
-                SELECT p.proname FROM pg_proc p
-                JOIN pg_namespace n ON p.pronamespace = n.oid
-                WHERE n.nspname = \(schema) AND p.prokind = 'p'
-                ORDER BY p.proname
-                """, type: .procedure)
-            : []
-
-        let triggerKindFilter = pgVersion >= 11 ? "AND p.prokind = 'f'" : "AND NOT p.proisagg"
-        async let triggerFunctions = fetchNamedObjects(client: client, schema: schema, query: """
-            SELECT p.proname FROM pg_proc p
-            JOIN pg_namespace n ON p.pronamespace = n.oid
-            JOIN pg_type t ON p.prorettype = t.oid
-            WHERE n.nspname = \(schema) AND t.typname = 'trigger' \(unescaped: triggerKindFilter)
-            ORDER BY p.proname
-            """, type: .triggerFunction)
-
-        return SchemaObjects(
-            aggregates: try await aggregates,
-            collations: try await collations,
-            domains: try await domains,
-            ftsConfigurations: try await ftsConfigs,
-            ftsDictionaries: try await ftsDicts,
-            ftsParsers: try await ftsParsers,
-            ftsTemplates: try await ftsTemplates,
-            foreignTables: try await foreignTables,
-            functions: try await functions,
-            materializedViews: try await matViews,
-            operators: try await operators,
-            procedures: try await procedures,
-            sequences: try await sequences,
-            tables: try await tables,
-            triggerFunctions: try await triggerFunctions,
-            types: try await types,
-            views: try await views
+        let objects = SchemaObjects(
+            aggregates: groups[.aggregate] ?? [],
+            collations: groups[.collation] ?? [],
+            domains: groups[.domain] ?? [],
+            ftsConfigurations: groups[.ftsConfiguration] ?? [],
+            ftsDictionaries: groups[.ftsDictionary] ?? [],
+            ftsParsers: groups[.ftsParser] ?? [],
+            ftsTemplates: groups[.ftsTemplate] ?? [],
+            foreignTables: groups[.foreignTable] ?? [],
+            functions: groups[.function] ?? [],
+            materializedViews: groups[.materializedView] ?? [],
+            operators: groups[.operator] ?? [],
+            procedures: groups[.procedure] ?? [],
+            sequences: groups[.sequence] ?? [],
+            tables: groups[.table] ?? [],
+            triggerFunctions: groups[.triggerFunction] ?? [],
+            types: groups[.type] ?? [],
+            views: groups[.view] ?? []
         )
+        cachedTables.set(schema, objects.tables)
+        cachedViews.set(schema, objects.views)
+        cachedMatViews.set(schema, objects.materializedViews)
+        cachedFunctions.set(schema, objects.functions)
+        cachedSequences.set(schema, objects.sequences)
+        cachedTypes.set(schema, objects.types)
+        return objects
+    }
+
+    /// One catalog read on one connection. Keep information_schema's visibility
+    /// checks and render overloads under the same search path as DDL lookups.
+    private static func schemaCatalogQuery(schema: String, version: Int) -> PostgresQuery {
+        // Only server-version constants are interpolated as SQL. The schema is bound.
+        let routineKind = version >= 11
+            ? "p.prokind"
+            : "CASE WHEN p.proisagg THEN 'a' WHEN p.proiswindow THEN 'w' ELSE 'f' END"
+        return """
+            WITH target AS (SELECT oid, nspname FROM pg_namespace WHERE nspname = \(schema)),
+            routines AS (
+                SELECT p.*, \(unescaped: routineKind) AS kind
+                FROM pg_proc p JOIN target n ON n.oid = p.pronamespace
+            )
+            SELECT 'table' AS category, table_name::text COLLATE "C" AS object_name
+            FROM information_schema.tables
+            WHERE table_schema = (SELECT nspname FROM target) AND table_type = 'BASE TABLE'
+            UNION ALL
+            SELECT 'view', table_name::text FROM information_schema.views
+            WHERE table_schema = (SELECT nspname FROM target)
+            UNION ALL
+            SELECT 'materializedView', matviewname::text FROM pg_matviews
+            WHERE schemaname = (SELECT nspname FROM target)
+            UNION ALL
+            SELECT 'sequence', sequence_name::text FROM information_schema.sequences
+            WHERE sequence_schema = (SELECT nspname FROM target)
+            UNION ALL
+            SELECT 'domain', domain_name::text FROM information_schema.domains
+            WHERE domain_schema = (SELECT nspname FROM target)
+            UNION ALL
+            SELECT 'type', t.typname::text FROM pg_type t JOIN target n ON t.typnamespace = n.oid
+            WHERE t.typtype IN ('e', 'c', 'd', 'r')
+              AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.reltype = t.oid AND c.relkind IN ('r','v','m','S'))
+            UNION ALL
+            SELECT CASE WHEN p.kind = 'a' THEN 'aggregate'
+                        WHEN p.kind = 'p' THEN 'procedure'
+                        WHEN t.typname = 'trigger' THEN 'triggerFunction'
+                        ELSE 'function' END,
+                   CASE WHEN p.kind IN ('a', 'p') OR t.typname = 'trigger' THEN p.proname::text
+                        ELSE \(unescaped: CatalogSignature.routine) END
+            FROM routines p JOIN pg_type t ON t.oid = p.prorettype
+            WHERE p.kind IN ('a', 'f', 'p')
+            UNION ALL
+            SELECT 'collation', c.collname::text FROM pg_collation c JOIN target n ON c.collnamespace = n.oid
+            UNION ALL
+            SELECT 'ftsConfiguration', c.cfgname::text FROM pg_ts_config c JOIN target n ON c.cfgnamespace = n.oid
+            UNION ALL
+            SELECT 'ftsDictionary', d.dictname::text FROM pg_ts_dict d JOIN target n ON d.dictnamespace = n.oid
+            UNION ALL
+            SELECT 'ftsParser', p.prsname::text FROM pg_ts_parser p JOIN target n ON p.prsnamespace = n.oid
+            UNION ALL
+            SELECT 'ftsTemplate', t.tmplname::text FROM pg_ts_template t JOIN target n ON t.tmplnamespace = n.oid
+            UNION ALL
+            SELECT 'foreignTable', c.relname::text FROM pg_class c JOIN target n ON c.relnamespace = n.oid
+            WHERE c.relkind = 'f'
+            UNION ALL
+            SELECT 'operator', \(unescaped: CatalogSignature.operator)
+            FROM pg_operator o JOIN target n ON o.oprnamespace = n.oid
+            ORDER BY 1, 2
+            """
     }
 
     private func detectServerVersion(client: PostgresClient) async -> Int {
