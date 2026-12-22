@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Content keeps each open tab's row count, preserves foreign-key filters when column metadata is unavailable, and keeps the current page if the next page fails to load.
+- A failed row count after an insert or delete no longer reports a failed write or prevents the page from refreshing.
+- Structure column edits save on Return. Esc, clicking away, or opening another editor discards the draft. Empty defaults display an em dash.
 
 ## [0.4.0] - 2026-11-18
 

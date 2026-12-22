@@ -83,6 +83,10 @@ enum A11yID {
         static let planView = "query.planView"
     }
 
+    enum Structure {
+        static let columnEditor = "structure.columnEditor"
+    }
+
     enum Content {
         static let grid = "content.grid"
         static let insertRow = "content.insertRow"
