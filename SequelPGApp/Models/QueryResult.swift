@@ -51,3 +51,19 @@ struct QueryResult: Sendable {
         )
     }
 }
+
+extension QueryResult {
+    /// Copy in display order. Ignore stale indexes and leave the clipboard
+    /// untouched if none of the selected rows are still available.
+    func tabSeparatedRows(_ selection: IndexSet) -> String? {
+        let valid = selection.intersection(IndexSet(integersIn: rows.indices))
+        guard !valid.isEmpty else { return nil }
+        return valid.map { index in
+            rows[index].map { cell in
+                let text = cell.isNull ? "" : cell.displayString
+                guard text.contains(where: { $0 == "\t" || $0.isNewline || $0 == "\"" }) else { return text }
+                return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
+    }
+}

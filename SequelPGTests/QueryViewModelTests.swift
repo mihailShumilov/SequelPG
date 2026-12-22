@@ -18,6 +18,22 @@ final class QueryViewModelTests: XCTestCase {
 
     // MARK: - Initial State
 
+    func testCopySelectedRowsInDisplayOrder() {
+        let result = QueryResult(
+            columns: ["a", "b"], rows: [[.text("first"), .null], [.text("skip"), .null], [.text("a\tb"), .text("c\"\nd")]],
+            executionTime: 0, rowsAffected: nil, isTruncated: false
+        )
+        XCTAssertEqual(result.tabSeparatedRows(IndexSet([2, 0, 7])), "first\t\n\"a\tb\"\t\"c\"\"\nd\"")
+        XCTAssertNil(result.tabSeparatedRows(IndexSet()))
+        XCTAssertNil(result.tabSeparatedRows(IndexSet(integer: 9)))
+    }
+
+    func testCopyContextMenuUsesSelectionOnlyWhenClickedInsideIt() {
+        let rows = IndexSet([0, 2])
+        XCTAssertEqual(DataGridView.Coordinator.copySelection(clicked: 2, selected: rows), rows)
+        XCTAssertEqual(DataGridView.Coordinator.copySelection(clicked: 1, selected: rows), IndexSet(integer: 1))
+    }
+
     func testInitialQueryTextIsEmpty() {
         XCTAssertEqual(vm.queryText, "")
     }
