@@ -241,6 +241,7 @@ struct QueryTabView: View {
                                 onDeleteRow: appVM.canDeleteQueryRow ? { rowIdx in
                                     queryVM.deleteConfirmationRowIndex = rowIdx
                                 } : nil,
+                                pendingDeleteRow: queryVM.deleteConfirmationRowIndex,
                                 selectedRowIndex: $tableVM.selectedRowIndex,
                                 gridIdentifier: A11yID.Query.grid
                             )
@@ -451,6 +452,7 @@ struct ResultsGridView: View {
     var sortAscending: Bool
     var onColumnHeaderTapped: ((String) -> Void)?
     var onDeleteRow: ((Int) -> Void)?
+    let pendingDeleteRow: Int?
     /// Resolves a column name to the FK constraint it participates in, if any.
     /// Drives the inline arrow affordance, the "Jump to <table>" context-menu
     /// item, and Cmd-click navigation. Pass nil to disable FK navigation
@@ -480,6 +482,7 @@ struct ResultsGridView: View {
         sortAscending: Bool = true,
         onColumnHeaderTapped: ((String) -> Void)? = nil,
         onDeleteRow: ((Int) -> Void)? = nil,
+        pendingDeleteRow: Int? = nil,
         selectedRowIndex: Binding<Int?> = .constant(nil),
         foreignKeyForColumn: ((String) -> ConstraintInfo?)? = nil,
         onFKJump: ((Int, Int) -> Void)? = nil,
@@ -495,6 +498,7 @@ struct ResultsGridView: View {
         self.sortAscending = sortAscending
         self.onColumnHeaderTapped = onColumnHeaderTapped
         self.onDeleteRow = onDeleteRow
+        self.pendingDeleteRow = pendingDeleteRow
         _selectedRowIndex = selectedRowIndex
         self.foreignKeyForColumn = foreignKeyForColumn
         self.onFKJump = onFKJump
@@ -533,6 +537,7 @@ struct ResultsGridView: View {
                 )
             },
             selectedRowIndex: $selectedRowIndex,
+            pendingDeleteRow: pendingDeleteRow,
             sortColumnName: sortColumn,
             sortAscending: sortAscending,
             onSelectionChanged: { idx in
@@ -549,8 +554,9 @@ struct ResultsGridView: View {
                     onDeleteRow(idx)
                 }
             },
-            contextMenuItems: { rowIdx in
-                buildContextMenuItems(rowIdx: rowIdx)
+            onCopyRows: copyRows,
+            contextMenuItems: { rowIdx, selection in
+                buildContextMenuItems(rowIdx: rowIdx, selection: selection)
             },
             renderCell: { rowIdx, colIdx in
                 AnyView(cellView(rowIdx: rowIdx, colIdx: colIdx))
@@ -590,15 +596,20 @@ struct ResultsGridView: View {
         return true
     }
 
+    private func copyRows(_ selection: IndexSet) {
+        guard let text = result.tabSeparatedRows(selection) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     /// Builds the row's context menu: copy, FK jumps, edit, delete.
-    private func buildContextMenuItems(rowIdx: Int) -> [DataGridView.MenuItem] {
+    private func buildContextMenuItems(rowIdx: Int, selection: IndexSet) -> [DataGridView.MenuItem] {
         var items: [DataGridView.MenuItem] = []
         guard rowIdx < result.rows.count else { return items }
 
-        items.append(DataGridView.MenuItem(title: "Copy Row as Tab-Separated", isDestructive: false) {
-            let line = result.rows[rowIdx].map { $0.isNull ? "" : $0.displayString }.joined(separator: "\t")
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(line, forType: .string)
+        let title = selection.count > 1 ? "Copy Selected Rows as Tab-Separated" : "Copy Row as Tab-Separated"
+        items.append(DataGridView.MenuItem(title: title, isDestructive: false) {
+            copyRows(selection)
         })
 
         if let onFKJump {
@@ -620,6 +631,8 @@ struct ResultsGridView: View {
         }
         if let onDeleteRow {
             items.append(DataGridView.MenuItem(title: "Delete Row…", isDestructive: true) {
+                selectedRowIndex = rowIdx
+                onRowSelected?(rowIdx)
                 onDeleteRow(rowIdx)
             })
         }
@@ -834,13 +847,15 @@ struct DataGridView: NSViewRepresentable {
     let resultRevision: UUID
     let columns: [Column]
     @Binding var selectedRowIndex: Int?
+    var pendingDeleteRow: Int? = nil
     var sortColumnName: String?
     var sortAscending: Bool
     var onSelectionChanged: (Int?) -> Void
     var onColumnHeaderClicked: (String) -> Void
     var onDoubleClick: (Int, Int) -> Void
     var onDeleteSelected: () -> Void
-    var contextMenuItems: (Int) -> [MenuItem]
+    var onCopyRows: (IndexSet) -> Void
+    var contextMenuItems: (Int, IndexSet) -> [MenuItem]
     var renderCell: (Int, Int) -> AnyView
     /// Cmd-click handler. Returns true to consume the event (suppressing the
     /// default multi-select toggle), false to fall through to normal handling.
@@ -935,8 +950,13 @@ struct DataGridView: NSViewRepresentable {
         // Sync selection from the binding into the table. The flag suppresses
         // the resulting tableViewSelectionDidChange callback so we don't write
         // back into the SwiftUI binding during a view update.
-        let desiredSelection = selectedRowIndex.flatMap { ($0 >= 0 && $0 < rowCount) ? IndexSet(integer: $0) : nil } ?? IndexSet()
-        if tableView.selectedRowIndexes != desiredSelection {
+        let target = pendingDeleteRow ?? selectedRowIndex
+        let desiredSelection = target.flatMap { (0 ..< rowCount).contains($0) ? IndexSet(integer: $0) : nil } ?? IndexSet()
+        // The inspector tracks one active row. Keep the rest of AppKit's
+        // selection on a binding echo, but reset it when the result changes.
+        let activeRow = tableView.selectedRow >= 0 ? tableView.selectedRow : nil
+        let singleRowOnly = dataChanged || pendingDeleteRow != nil
+        if activeRow != desiredSelection.first || (singleRowOnly && tableView.selectedRowIndexes != desiredSelection) {
             coordinator.isSyncingFromSwiftUI = true
             tableView.selectRowIndexes(desiredSelection, byExtendingSelection: false)
             coordinator.isSyncingFromSwiftUI = false
@@ -1037,9 +1057,7 @@ struct DataGridView: NSViewRepresentable {
             // the SwiftUI binding into the table.
             if isSyncingFromSwiftUI { return }
             guard let tv = notification.object as? NSTableView else { return }
-            // For multi-selection, expose the most recently clicked row to
-            // the single-Int? binding. Multi-row context-menu / delete picks
-            // up the full set via NSTableView.selectedRowIndexes directly.
+            // The inspector and single-row actions use the active row.
             let newIdx: Int? = tv.selectedRow >= 0 ? tv.selectedRow : nil
             if parent.selectedRowIndex != newIdx {
                 parent.selectedRowIndex = newIdx
@@ -1058,6 +1076,10 @@ struct DataGridView: NSViewRepresentable {
 
         // MARK: Context menu
 
+        static func copySelection(clicked: Int, selected: IndexSet) -> IndexSet {
+            selected.contains(clicked) ? selected : IndexSet(integer: clicked)
+        }
+
         func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let tv = tableView else { return }
@@ -1066,7 +1088,8 @@ struct DataGridView: NSViewRepresentable {
             let targetRow = tv.clickedRow >= 0 ? tv.clickedRow : tv.selectedRow
             guard targetRow >= 0 else { return }
 
-            for item in parent.contextMenuItems(targetRow) {
+            let selection = Self.copySelection(clicked: targetRow, selected: tv.selectedRowIndexes)
+            for item in parent.contextMenuItems(targetRow, selection) {
                 let menuItem = NSMenuItem(title: item.title, action: #selector(menuItemClicked(_:)), keyEquivalent: "")
                 menuItem.target = self
                 menuItem.representedObject = item.action
@@ -1170,7 +1193,18 @@ struct DataGridView: NSViewRepresentable {
                     return
                 }
             }
+            window?.makeFirstResponder(self)
             super.mouseDown(with: event)
+        }
+
+        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(copy(_:)) { return selectedRow >= 0 }
+            return super.validateUserInterfaceItem(item)
+        }
+
+        @objc func copy(_ sender: Any?) {
+            guard let coordinator = delegate as? Coordinator else { return }
+            coordinator.parent.onCopyRows(selectedRowIndexes)
         }
 
         // Forward delete / backspace to the bound delete callback when a
