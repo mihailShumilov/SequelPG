@@ -36,6 +36,35 @@ final class DropObjectIntegrationTests: IntegrationTestCase {
             + o.procedures + o.aggregates + o.operators + o.triggerFunctions
     }
 
+    func testSchemaCatalogMatchesIndividualLists() async throws {
+        for server in TestCluster.Server.allCases {
+            let db = try await connect(server)
+            let schema = try await makeScratchSchema(on: db)
+            try await populate(db, schema: schema, major: TestCluster.major(server))
+            let tables = try await db.listTables(schema: schema)
+            let views = try await db.listViews(schema: schema)
+            let matViews = try await db.listMaterializedViews(schema: schema)
+            let functions = try await db.listFunctions(schema: schema)
+            let sequences = try await db.listSequences(schema: schema)
+            let types = try await db.listTypes(schema: schema)
+            await db.invalidateCache()
+            let catalog = try await db.listAllSchemaObjects(schema: schema)
+            XCTAssertEqual(catalog.tables, tables)
+            XCTAssertEqual(catalog.views, views)
+            XCTAssertEqual(catalog.materializedViews, matViews)
+            XCTAssertEqual(Set(catalog.functions), Set(functions))
+            XCTAssertEqual(catalog.sequences, sequences)
+            XCTAssertEqual(catalog.types, types)
+            XCTAssertEqual(catalog.domains.map(\.name), ["pos"])
+            XCTAssertEqual(catalog.aggregates.map(\.name), ["agg"])
+            XCTAssertEqual(catalog.procedures.count, 1)
+            XCTAssertEqual(catalog.triggerFunctions.count, 1)
+            XCTAssertEqual(catalog.operators.count, 1)
+            let empty = try await db.listAllSchemaObjects(schema: schema + "'missing")
+            XCTAssertTrue(ObjectCategory.allCases.allSatisfy { empty.objects(for: $0).isEmpty })
+        }
+    }
+
     func testDropEveryObjectKindOnEveryServer() async throws {
         for server in TestCluster.Server.allCases {
             let client = try await connect(server)

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Expanding a schema reads the catalog on one connection, avoiding a burst of up to 17 connections.
+
 ### Fixed
 - Structure column edits save on Return. Esc, clicking away, or opening another editor discards the draft. Empty defaults display an em dash.
 
