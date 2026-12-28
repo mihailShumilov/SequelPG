@@ -2070,9 +2070,10 @@ actor DatabaseClient: PostgresClientProtocol {
             }
             // reltuples = -1 means ANALYZE has never run; fall back to exact count
             let countSQL = "SELECT COUNT(*) FROM \(quoteIdent(schema)).\(quoteIdent(table))"
-            let countRows = try await client.query(PostgresQuery(unsafeSQL: countSQL))
-            for try await countRow in countRows {
-                let (exact,) = try countRow.decode(Int64.self)
+            try Task.checkCancellation()
+            let result = try await Self.runReadOnly(countSQL, maxRows: 1, timeout: 10,
+                                                    start: CFAbsoluteTimeGetCurrent(), client: client)
+            if let value = result.rows.first?.first?.displayString, let exact = Int64(value) {
                 return exact
             }
         }

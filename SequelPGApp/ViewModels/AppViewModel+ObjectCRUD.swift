@@ -216,23 +216,16 @@ extension AppViewModel {
         case .refreshMatViewConcurrently:
             sql = "REFRESH MATERIALIZED VIEW CONCURRENTLY \(qualified)"
         }
+        let tabID = object == navigatorVM.selectedObject ? activeTabId : tabs.first { $0.dbObject == object }?.id
         let timeout = op.timeoutOverride ?? Self.defaultQueryTimeout
         do {
             _ = try await dbClient.runQuery(sql, maxRows: 0, timeout: timeout)
             queryHistoryVM.logQuery(sql: sql, source: .system, success: true)
-            if object == navigatorVM.selectedObject {
-                let approxRows = try await dbClient.getApproximateRowCount(
-                    schema: object.schema,
-                    table: object.name
-                )
-                tableVM.approximateRowCount = approxRows
-                if selectedTab == .content {
-                    await loadContentPage()
-                }
-            }
         } catch {
             queryHistoryVM.logQuery(sql: sql, source: .system, success: false, errorMessage: error.localizedDescription)
             errorMessage = error.localizedDescription
+            return
         }
+        await refreshContentAfterWrite(object, tabID: tabID, maintenance: true)
     }
 }

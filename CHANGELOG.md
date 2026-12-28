@@ -6,7 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Content shows rows while the count is still loading. Page jumps and the page total become available when the count arrives.
+- Changing the page size resets pagination only when you choose a different size.
+
 ### Fixed
+- Switching tabs during a write keeps the other tab's selection and draft intact. Deletes refresh rows without waiting for a count.
+- Maintenance commands remain successful if counting rows fails. Inserts can reach a new last page after an empty page.
+- Structure keeps available indexes, constraints, triggers and partitions if one metadata request fails.
+- Content keeps each open tab's row count, preserves foreign-key filters when column metadata is unavailable, and keeps the current page if the next page fails to load.
+- A failed row count after an insert or delete no longer reports a failed write or prevents the page from refreshing.
 - Structure column edits save on Return. Esc, clicking away, or opening another editor discards the draft. Empty defaults display an em dash.
 
 ## [0.4.0] - 2026-11-18
