@@ -241,6 +241,7 @@ struct QueryTabView: View {
                                 onDeleteRow: appVM.canDeleteQueryRow ? { rowIdx in
                                     queryVM.deleteConfirmationRowIndex = rowIdx
                                 } : nil,
+                                pendingDeleteRow: queryVM.deleteConfirmationRowIndex,
                                 selectedRowIndex: $tableVM.selectedRowIndex,
                                 gridIdentifier: A11yID.Query.grid
                             )
@@ -451,6 +452,7 @@ struct ResultsGridView: View {
     var sortAscending: Bool
     var onColumnHeaderTapped: ((String) -> Void)?
     var onDeleteRow: ((Int) -> Void)?
+    let pendingDeleteRow: Int?
     /// Resolves a column name to the FK constraint it participates in, if any.
     /// Drives the inline arrow affordance, the "Jump to <table>" context-menu
     /// item, and Cmd-click navigation. Pass nil to disable FK navigation
@@ -480,6 +482,7 @@ struct ResultsGridView: View {
         sortAscending: Bool = true,
         onColumnHeaderTapped: ((String) -> Void)? = nil,
         onDeleteRow: ((Int) -> Void)? = nil,
+        pendingDeleteRow: Int? = nil,
         selectedRowIndex: Binding<Int?> = .constant(nil),
         foreignKeyForColumn: ((String) -> ConstraintInfo?)? = nil,
         onFKJump: ((Int, Int) -> Void)? = nil,
@@ -495,6 +498,7 @@ struct ResultsGridView: View {
         self.sortAscending = sortAscending
         self.onColumnHeaderTapped = onColumnHeaderTapped
         self.onDeleteRow = onDeleteRow
+        self.pendingDeleteRow = pendingDeleteRow
         _selectedRowIndex = selectedRowIndex
         self.foreignKeyForColumn = foreignKeyForColumn
         self.onFKJump = onFKJump
@@ -533,6 +537,7 @@ struct ResultsGridView: View {
                 )
             },
             selectedRowIndex: $selectedRowIndex,
+            pendingDeleteRow: pendingDeleteRow,
             sortColumnName: sortColumn,
             sortAscending: sortAscending,
             onSelectionChanged: { idx in
@@ -626,6 +631,8 @@ struct ResultsGridView: View {
         }
         if let onDeleteRow {
             items.append(DataGridView.MenuItem(title: "Delete Row…", isDestructive: true) {
+                selectedRowIndex = rowIdx
+                onRowSelected?(rowIdx)
                 onDeleteRow(rowIdx)
             })
         }
@@ -840,6 +847,7 @@ struct DataGridView: NSViewRepresentable {
     let resultRevision: UUID
     let columns: [Column]
     @Binding var selectedRowIndex: Int?
+    var pendingDeleteRow: Int? = nil
     var sortColumnName: String?
     var sortAscending: Bool
     var onSelectionChanged: (Int?) -> Void
@@ -942,11 +950,13 @@ struct DataGridView: NSViewRepresentable {
         // Sync selection from the binding into the table. The flag suppresses
         // the resulting tableViewSelectionDidChange callback so we don't write
         // back into the SwiftUI binding during a view update.
-        let desiredSelection = selectedRowIndex.flatMap { ($0 >= 0 && $0 < rowCount) ? IndexSet(integer: $0) : nil } ?? IndexSet()
+        let target = pendingDeleteRow ?? selectedRowIndex
+        let desiredSelection = target.flatMap { (0 ..< rowCount).contains($0) ? IndexSet(integer: $0) : nil } ?? IndexSet()
         // The inspector tracks one active row. Keep the rest of AppKit's
         // selection on a binding echo, but reset it when the result changes.
         let activeRow = tableView.selectedRow >= 0 ? tableView.selectedRow : nil
-        if activeRow != desiredSelection.first || (dataChanged && tableView.selectedRowIndexes != desiredSelection) {
+        let singleRowOnly = dataChanged || pendingDeleteRow != nil
+        if activeRow != desiredSelection.first || (singleRowOnly && tableView.selectedRowIndexes != desiredSelection) {
             coordinator.isSyncingFromSwiftUI = true
             tableView.selectRowIndexes(desiredSelection, byExtendingSelection: false)
             coordinator.isSyncingFromSwiftUI = false
@@ -1183,7 +1193,13 @@ struct DataGridView: NSViewRepresentable {
                     return
                 }
             }
+            window?.makeFirstResponder(self)
             super.mouseDown(with: event)
+        }
+
+        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(copy(_:)) { return selectedRow >= 0 }
+            return super.validateUserInterfaceItem(item)
         }
 
         @objc func copy(_ sender: Any?) {

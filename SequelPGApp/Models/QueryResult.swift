@@ -61,7 +61,7 @@ extension QueryResult {
         return valid.map { index in
             rows[index].map { cell in
                 let text = cell.isNull ? "" : cell.displayString
-                guard text.contains(where: { $0 == "\t" || $0.isNewline || $0 == "\"" }) else { return text }
+                guard text.hasPrefix("\"") || text.contains(where: { $0 == "\t" || $0.isNewline }) else { return text }
                 return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
             }.joined(separator: "\t")
         }.joined(separator: "\n")

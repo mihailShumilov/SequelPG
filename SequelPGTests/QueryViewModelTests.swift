@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import SequelPG
 
@@ -16,7 +17,7 @@ final class QueryViewModelTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - Initial State
+    // MARK: - Grid selection and copying
 
     func testCopySelectedRowsInDisplayOrder() {
         let result = QueryResult(
@@ -28,11 +29,59 @@ final class QueryViewModelTests: XCTestCase {
         XCTAssertNil(result.tabSeparatedRows(IndexSet(integer: 9)))
     }
 
+    func testDeleteConfirmationCollapsesSelectionAndValidatesCopy() throws {
+        var active: Int?
+        var grid = DataGridView(
+            rowCount: 3, resultRevision: UUID(),
+            columns: [.init(id: 0, title: "value", rawName: "value", minWidth: 100)],
+            selectedRowIndex: Binding(get: { active }, set: { active = $0 }),
+            sortAscending: true, onSelectionChanged: { _ in }, onColumnHeaderClicked: { _ in },
+            onDoubleClick: { _, _ in }, onDeleteSelected: {}, onCopyRows: { _ in },
+            contextMenuItems: { _, _ in [] }, renderCell: { _, _ in AnyView(EmptyView()) }
+        )
+        let host = NSHostingView(rootView: grid)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func findTable(_ view: NSView) -> DataGridView.FocusableTableView? {
+            if let table = view as? DataGridView.FocusableTableView { return table }
+            for child in view.subviews {
+                if let table = findTable(child) { return table }
+            }
+            return nil
+        }
+        let table = try XCTUnwrap(findTable(host))
+        let item = NSMenuItem(title: "Copy", action: #selector(DataGridView.FocusableTableView.copy(_:)), keyEquivalent: "c")
+        XCTAssertFalse(table.validateUserInterfaceItem(item))
+        table.selectRowIndexes(IndexSet([0, 2]), byExtendingSelection: false)
+        XCTAssertTrue(table.validateUserInterfaceItem(item))
+        let target = try XCTUnwrap(active)
+        XCTAssertEqual(table.selectedRowIndexes.count, 2)
+        grid.pendingDeleteRow = target
+        host.rootView = grid
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: target))
+    }
+
+    func testCopyPreservesJSONAndEscapesLeadingQuotes() {
+        let result = QueryResult(
+            columns: ["value"], rows: [[.text(#"{"a":1}"#)], [.text("\"hello\"")]],
+            executionTime: 0, rowsAffected: nil, isTruncated: false
+        )
+        XCTAssertEqual(result.tabSeparatedRows(IndexSet(integer: 0)), #"{"a":1}"#)
+        XCTAssertEqual(result.tabSeparatedRows(IndexSet([0, 1])), "{\"a\":1}\n\"\"\"hello\"\"\"")
+    }
+
     func testCopyContextMenuUsesSelectionOnlyWhenClickedInsideIt() {
         let rows = IndexSet([0, 2])
         XCTAssertEqual(DataGridView.Coordinator.copySelection(clicked: 2, selected: rows), rows)
         XCTAssertEqual(DataGridView.Coordinator.copySelection(clicked: 1, selected: rows), IndexSet(integer: 1))
     }
+
+    // MARK: - Initial State
 
     func testInitialQueryTextIsEmpty() {
         XCTAssertEqual(vm.queryText, "")

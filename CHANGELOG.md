@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Copy selected result rows as tab-separated text with Command-C or the context menu.
 
+### Changed
+- Copying one or more rows keeps JSON readable. Only fields with tabs, line breaks or a leading quote are escaped.
+- Delete highlights the single target row when asking for confirmation, even if multiple rows were selected.
+
 ### Fixed
 - Structure column edits save on Return. Esc, clicking away, or opening another editor discards the draft. Empty defaults display an em dash.
 

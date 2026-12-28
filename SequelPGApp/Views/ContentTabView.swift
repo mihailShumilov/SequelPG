@@ -39,6 +39,7 @@ struct ContentTabView: View {
                         onDeleteRow: appVM.canDeleteContentRow ? { rowIdx in
                             tableVM.deleteConfirmationRowIndex = rowIdx
                         } : nil,
+                        pendingDeleteRow: tableVM.deleteConfirmationRowIndex,
                         selectedRowIndex: $tableVM.selectedRowIndex,
                         foreignKeyForColumn: { columnName in
                             tableVM.foreignKey(forColumn: columnName)

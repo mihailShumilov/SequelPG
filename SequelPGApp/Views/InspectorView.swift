@@ -8,7 +8,6 @@ struct InspectorView: View {
     @Environment(TableViewModel.self) var tableVM
     @State private var editingColumn: String?
     @State private var editingText: String = ""
-    @State private var showDeleteConfirmation = false
     @State private var fieldEditorColumn: EditingColumn?
     @State private var columnInfoIndex: [String: ColumnInfo] = [:]
     @FocusState private var editFieldFocused: Bool
@@ -46,7 +45,11 @@ struct InspectorView: View {
                                 Spacer()
                                 if inspectorCanDelete {
                                     Button {
-                                        showDeleteConfirmation = true
+                                        if appVM.selectedTab == .content {
+                                            tableVM.deleteConfirmationRowIndex = rowIndex
+                                        } else {
+                                            appVM.queryVM.deleteConfirmationRowIndex = rowIndex
+                                        }
                                     } label: {
                                         Image(systemName: "trash")
                                     }
@@ -101,14 +104,6 @@ struct InspectorView: View {
                     fieldEditorColumn = nil
                 }
             )
-        }
-        .alert("Delete Row?", isPresented: $showDeleteConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
-                Task { await appVM.deleteInspectorRow() }
-            }
-        } message: {
-            Text("This row will be permanently deleted from the database.")
         }
     }
 
