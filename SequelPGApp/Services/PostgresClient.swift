@@ -1882,6 +1882,7 @@ actor DatabaseClient: PostgresClientProtocol {
 
     /// One catalog read on one connection. Keep information_schema's visibility
     /// checks and render overloads under the same search path as DDL lookups.
+    /// Keep the category filters in sync with the individual list* methods.
     private static func schemaCatalogQuery(schema: String, version: Int) -> PostgresQuery {
         // Only server-version constants are interpolated as SQL. The schema is bound.
         let routineKind = version >= 11
