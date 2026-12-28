@@ -12,6 +12,7 @@ struct ObjectTab: Identifiable, Equatable {
     let id: UUID
     var dbObject: DBObject
     var contentResult: QueryResult?
+    var insertDraft: [String: String]?
     var columns: [ColumnInfo]
     var constraints: [ConstraintInfo]
     var indexes: [IndexInfo]

@@ -86,6 +86,14 @@ actor MockDatabaseClient: PostgresClientProtocol {
     /// Optional per-call handler: receives the SQL and returns a result or throws.
     /// When set, overrides shouldThrowOnRunQuery and stubbedQueryResult.
     var runQueryHandler: (@Sendable (String) throws -> QueryResult)?
+    private var deleteGate: AsyncStream<Void>?
+    private var onDeleteStarted: (@Sendable () -> Void)?
+
+    func holdDelete(until gate: AsyncStream<Void>, onStart: @escaping @Sendable () -> Void) {
+        deleteGate = gate
+        onDeleteStarted = onStart
+    }
+
     private var nextContentQueryGate: AsyncStream<Void>?
     private var onContentQueryStarted: (@Sendable () -> Void)?
 
@@ -119,6 +127,12 @@ actor MockDatabaseClient: PostgresClientProtocol {
         lastRunQuerySQL = sql
         lastRunQueryMaxRows = maxRows
         allRunQuerySQLs.append(sql)
+        if sql.hasPrefix("DELETE FROM"), let deleteGate {
+            self.deleteGate = nil
+            onDeleteStarted?()
+            onDeleteStarted = nil
+            for await _ in deleteGate { break }
+        }
         if sql.hasPrefix("SELECT *"), let nextContentQueryGate {
             self.nextContentQueryGate = nil
             onContentQueryStarted?()
@@ -295,7 +309,20 @@ actor MockDatabaseClient: PostgresClientProtocol {
     func listConstraints(schema: String, table: String) async throws -> [ConstraintInfo] { stubbedConstraints }
     func listForeignKeys(schema: String) async throws -> [ConstraintInfo] { stubbedForeignKeys }
     func listTriggers(schema: String, table: String) async throws -> [TriggerInfo] { stubbedTriggers }
-    func listPartitions(schema: String, table: String) async throws -> [DBObject] { stubbedPartitions }
+    private var failPartitions = false
+
+    func stubPartialMetadata() {
+        failPartitions = true
+        stubbedIndexes = [
+            IndexInfo(schema: "public", table: "users", name: "users_idx", columns: ["id"],
+                      isUnique: true, isPrimary: true, method: "btree", isPartial: false),
+        ]
+    }
+
+    func listPartitions(schema: String, table: String) async throws -> [DBObject] {
+        if failPartitions { throw AppError.queryFailed("partitions unavailable") }
+        return stubbedPartitions
+    }
     func listExtensions() async throws -> [ExtensionInfo] { stubbedExtensions }
     func listAvailableExtensions() async throws -> [ExtensionInfo] { stubbedAvailableExtensions }
     func listRoles() async throws -> [RoleInfo] { stubbedRoles }

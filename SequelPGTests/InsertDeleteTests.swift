@@ -319,6 +319,126 @@ final class InsertDeleteTests: AppViewModelTestCase {
         XCTAssertNil(vm.tableVM.selectedRowData)
     }
 
+    func testMaintenanceLogsSuccessOnceAndReloadsWhenCountFails() async throws {
+        await makeConnectedVM()
+        setupContentState()
+        vm.selectedTab = .content
+        let object = try XCTUnwrap(vm.navigatorVM.selectedObject)
+        await mockDB.setShouldThrowOnGetApproximateRowCount(true)
+
+        await vm.runMaintenance(.truncate, on: object)
+
+        let history = vm.queryHistoryVM.entries.filter { $0.sql.hasPrefix("TRUNCATE") }
+        XCTAssertEqual(history.map(\.success), [true])
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertNil(vm.tableVM.approximateRowCount)
+        let queries = await mockDB.getAllRunQuerySQLs()
+        XCTAssertTrue(queries.last?.hasPrefix("SELECT *") == true)
+    }
+
+    func testPartitionFailureKeepsOtherMetadata() async {
+        await makeConnectedVM()
+        await mockDB.stubPartialMetadata()
+        await vm.selectObject(DBObject(schema: "public", name: "users", type: .table))
+        XCTAssertEqual(vm.tableVM.indexes.map(\.name), ["users_idx"])
+        XCTAssertEqual(vm.tabs.first?.indexes.map(\.name), ["users_idx"])
+        XCTAssertNotNil(vm.errorMessage)
+    }
+
+    func testInsertResetsSpeculativePageLimitBeforeFindingLastPage() async {
+        await makeConnectedVM()
+        setupContentState()
+        vm.tableVM.pageSize = 50
+        vm.tableVM.contentPageLimitReached = true
+        await mockDB.setStubbedApproximateRowCount(51)
+        vm.startInsertRow()
+        await vm.commitInsertRow()
+        XCTAssertEqual(vm.tableVM.currentPage, 1)
+        XCTAssertFalse(vm.tableVM.contentPageLimitReached)
+    }
+
+    private func prepareTwoTabs() async throws -> (users: UUID, posts: UUID) {
+        await makeConnectedVM()
+        setupContentState()
+        let users = ObjectTab(dbObject: try XCTUnwrap(vm.navigatorVM.selectedObject))
+        var posts = ObjectTab(dbObject: DBObject(schema: "public", name: "posts", type: .table))
+        posts.approximateRowCount = 123
+        posts.contentResult = vm.tableVM.contentResult
+        posts.selectedRowIndex = 1
+        vm.tabs = [users, posts]
+        vm.activeTabId = users.id
+        vm.tableVM.approximateRowCount = 2
+        vm.selectedTab = .content
+        return (users.id, posts.id)
+    }
+
+    func testSwitchDuringDeleteInvalidatesOnlyOriginalTab() async throws {
+        let ids = try await prepareTwoTabs()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let started = expectation(description: "DELETE in progress")
+        await mockDB.holdDelete(until: gate) { started.fulfill() }
+        let deletion = Task { await self.vm.deleteContentRow(rowIndex: 0) }
+        await fulfillment(of: [started], timeout: 2)
+        vm.activateTab(ids.posts)
+        release.finish()
+        await deletion.value
+
+        XCTAssertEqual(vm.tableVM.approximateRowCount, 123)
+        XCTAssertEqual(vm.tableVM.selectedRowIndex, 1)
+        let original = try XCTUnwrap(vm.tabs.first { $0.id == ids.users })
+        XCTAssertNil(original.approximateRowCount)
+        XCTAssertNil(original.contentResult)
+        vm.activateTab(ids.users)
+        await vm.loadInitialContentIfNeeded()
+        XCTAssertNotNil(vm.tableVM.contentResult)
+    }
+
+    func testDeleteReloadsBeforeCountAndSwitchKeepsFreshPage() async throws {
+        let ids = try await prepareTwoTabs()
+        let old = try XCTUnwrap(vm.tableVM.contentResult?.revision)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let started = expectation(description: "Count in progress")
+        await mockDB.holdRowCount(until: gate) { started.fulfill() }
+        let deletion = Task { await self.vm.deleteContentRow(rowIndex: 0) }
+        await fulfillment(of: [started], timeout: 2)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while vm.tableVM.contentResult == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let fresh = try XCTUnwrap(vm.tableVM.contentResult?.revision)
+        XCTAssertNotEqual(fresh, old)
+        vm.activateTab(ids.posts)
+        release.finish()
+        await deletion.value
+        XCTAssertEqual(vm.tableVM.approximateRowCount, 123)
+        vm.activateTab(ids.users)
+        XCTAssertEqual(vm.tableVM.contentResult?.revision, fresh)
+    }
+
+    func testSwitchDuringInsertCountDoesNotRestoreOldRowsOrClearOtherDraft() async throws {
+        let ids = try await prepareTwoTabs()
+        vm.startInsertRow()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let started = expectation(description: "Insert count in progress")
+        await mockDB.holdRowCount(until: gate) { started.fulfill() }
+        let insertion = Task { await self.vm.commitInsertRow() }
+        await fulfillment(of: [started], timeout: 2)
+        vm.activateTab(ids.posts)
+        vm.tableVM.isInsertingRow = true
+        vm.tableVM.newRowValues = ["title": "draft"]
+        release.finish()
+        await insertion.value
+        XCTAssertNil(vm.tabs.first { $0.id == ids.users }?.contentResult)
+        XCTAssertEqual(vm.tableVM.newRowValues, ["title": "draft"])
+        vm.activateTab(ids.users)
+        XCTAssertFalse(vm.tableVM.isInsertingRow)
+        vm.activateTab(ids.posts)
+        XCTAssertEqual(vm.tableVM.newRowValues, ["title": "draft"])
+    }
+
     func testDeleteStillReloadsWhenCountFailsAfterWrite() async {
         await makeConnectedVM()
         setupContentState()
