@@ -90,5 +90,29 @@ final class TypeDecodingTests: IntegrationTestCase {
         XCTAssertEqual(byName["c_numeric"]?.numericPrecision, 12)
         XCTAssertEqual(byName["c_numeric"]?.numericScale, 4)
         XCTAssertEqual(byName["c_varchar"]?.characterMaximumLength, 20)
+
+        // format_type renders the real type and typmod. It only omits the
+        // schema prefix when the type is on the session's search_path, so a
+        // qa type may come back bare or as "qa.<name>".
+        func isQAType(_ actual: String?, _ name: String) -> Bool {
+            actual == name || actual == "qa.\(name)"
+        }
+        XCTAssertTrue(isQAType(byName["c_mood"]?.formattedType, "mood"), "\(byName["c_mood"]?.formattedType ?? "nil")")
+        XCTAssertTrue(
+            isQAType(byName["c_domain"]?.formattedType, "positive_int"),
+            "\(byName["c_domain"]?.formattedType ?? "nil")"
+        )
+        XCTAssertTrue(
+            isQAType(byName["c_composite"]?.formattedType, "point2"),
+            "\(byName["c_composite"]?.formattedType ?? "nil")"
+        )
+        XCTAssertEqual(byName["c_varchar"]?.formattedType, "character varying(20)")
+        XCTAssertEqual(byName["c_numeric"]?.formattedType, "numeric(12,4)")
+        // data_type stays the information_schema canonical name.
+        XCTAssertEqual(byName["c_mood"]?.dataType, "USER-DEFINED")
+        XCTAssertEqual(byName["c_domain"]?.dataType, "integer")
+        // The catalog type OID comes through alongside the formatted type.
+        XCTAssertEqual(byName["c_int4"]?.typeOID, 23)
+        XCTAssertEqual(byName["c_text"]?.typeOID, 25)
     }
 }

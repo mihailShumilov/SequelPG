@@ -503,7 +503,11 @@ struct ResultsGridView: View {
             let info = byName[name]
             let headerTitle: String
             if let info {
-                let short = ColumnInfo.shortTypeName(dataType: info.dataType, udtName: info.udtName)
+                let short = ColumnInfo.shortTypeName(
+                    dataType: info.dataType,
+                    udtName: info.udtName,
+                    formattedType: info.formattedType
+                )
                 headerTitle = short.isEmpty ? name : "\(name)  ·  \(short)"
             } else {
                 headerTitle = name
@@ -711,7 +715,7 @@ struct ResultsGridView: View {
         let info = meta?.info
         FieldEditorView(
             columnName: colName,
-            dataType: info?.dataType ?? "text",
+            dataType: info?.formattedType ?? "text",
             isNullable: info?.isNullable ?? true,
             initialValue: cell,
             onSave: { newText in
@@ -768,19 +772,31 @@ extension ColumnInfo {
     /// headers (e.g. "integer" → "int4", "character varying" → "varchar",
     /// "timestamp without time zone" → "timestamp"). Prefers the catalog-level
     /// `udtName` when it's already short, otherwise falls back to a curated
-    /// map of long names; returns the original on no match.
-    static func shortTypeName(dataType: String, udtName: String?) -> String {
+    /// map of long names.
+    ///
+    /// `formattedType` (pg_catalog.format_type) supplies the real type when
+    /// information_schema only knows "USER-DEFINED" (PostGIS, enums, composites,
+    /// domains) and supplies typmods for built-ins ("character varying(20)" →
+    /// "varchar(20)"). Without it the information_schema fields are used as before.
+    static func shortTypeName(dataType: String, udtName: String?, formattedType: String? = nil) -> String {
         let dt = dataType.lowercased().trimmingCharacters(in: .whitespaces)
         let udt = udtName?.lowercased() ?? ""
-        if !udt.isEmpty, udt != dt {
-            let aliases: [String: String] = [
-                "int2": "int2", "int4": "int4", "int8": "int8",
-                "float4": "float4", "float8": "float8",
-                "bpchar": "char", "varchar": "varchar",
-                "timestamptz": "timestamptz", "timetz": "timetz",
-            ]
-            if let mapped = aliases[udt] { return mapped }
+        let formatted = (formattedType ?? "").trimmingCharacters(in: .whitespaces)
+        let formattedLower = formatted.lowercased()
+
+        // Extension/custom types: information_schema reports "USER-DEFINED"
+        // and loses the typmod; the catalog's formatted type is the real name.
+        if dt == "user-defined" || dt == "enum" {
+            if !formatted.isEmpty { return formatted }
+            return udt.isEmpty ? dt : udt
         }
+
+        let aliases: [String: String] = [
+            "int2": "int2", "int4": "int4", "int8": "int8",
+            "float4": "float4", "float8": "float8",
+            "bpchar": "char", "varchar": "varchar",
+            "timestamptz": "timestamptz", "timetz": "timetz",
+        ]
         let longMap: [String: String] = [
             "smallint": "int2",
             "integer": "int4",
@@ -795,7 +811,25 @@ extension ColumnInfo {
             "time with time zone": "timetz",
             "boolean": "bool",
         ]
-        return longMap[dt] ?? dt
+        var short = dt
+        if !udt.isEmpty, udt != dt, let mapped = aliases[udt] {
+            short = mapped
+        } else if let mapped = longMap[dt] {
+            short = mapped
+        }
+
+        guard !formatted.isEmpty, formattedLower != dt, formattedLower != udt else { return short }
+        // Built-in with a typmod ("character varying(20)", "numeric(12,4)"):
+        // keep the short alias and carry the typmod suffix over.
+        if formattedLower.hasPrefix(dt) {
+            let suffix = formatted.dropFirst(dt.count)
+            if suffix.first == "(" || suffix.first == "[" {
+                return short + suffix
+            }
+        }
+        // A different type name than information_schema's (domain, composite,
+        // enum, PostGIS, array): show the catalog's real type.
+        return formatted
     }
 }
 

@@ -512,7 +512,11 @@ struct InsertRowSheet: View {
     }
 
     private func hint(for column: ColumnInfo) -> String {
-        var parts = [ColumnInfo.shortTypeName(dataType: column.dataType, udtName: column.udtName)]
+        var parts = [ColumnInfo.shortTypeName(
+            dataType: column.dataType,
+            udtName: column.udtName,
+            formattedType: column.formattedType
+        )]
         if !column.isNullable { parts.append("not null") }
         return parts.joined(separator: " · ")
     }

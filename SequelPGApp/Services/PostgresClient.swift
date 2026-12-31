@@ -1980,14 +1980,29 @@ actor DatabaseClient: PostgresClientProtocol {
         let pkNames = try await getPrimaryKeys(schema: schema, table: table)
         let pkSet = Set(pkNames)
 
+        // information_schema.columns carries all the SQL-standard fields
+        // (and filters out dropped/system columns); joining pg_attribute adds
+        // the catalog's real type rendering. format_type keeps the typmod and
+        // names extension/domain/composite types instead of "USER-DEFINED".
+        // Note: format_type omits a schema prefix only when the type is on the
+        // session's search_path, so off-path types come back qualified
+        // (e.g. "qa.geography" or "qa.mood") — valid in ALTER/DML as well.
         let query: PostgresQuery = """
-            SELECT column_name, ordinal_position, data_type, is_nullable, column_default,
-                   character_maximum_length, udt_name, numeric_precision, numeric_scale,
-                   is_identity, identity_generation
-            FROM information_schema.columns
-            WHERE table_schema = \(schema)
-              AND table_name = \(table)
-            ORDER BY ordinal_position
+            SELECT ic.column_name, ic.ordinal_position, ic.data_type, ic.is_nullable, ic.column_default,
+                   ic.character_maximum_length, ic.udt_name, ic.numeric_precision, ic.numeric_scale,
+                   ic.is_identity, ic.identity_generation,
+                   pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type,
+                   a.atttypid::bigint AS type_oid
+            FROM information_schema.columns ic
+            JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema
+            JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                                          AND a.attname = ic.column_name
+                                          AND a.attnum > 0
+                                          AND NOT a.attisdropped
+            WHERE ic.table_schema = \(schema)
+              AND ic.table_name = \(table)
+            ORDER BY ic.ordinal_position
             """
         var columns: [ColumnInfo] = []
         let rows = try await client.query(query)
@@ -2004,6 +2019,8 @@ actor DatabaseClient: PostgresClientProtocol {
             let numericScale = try? randomRow["numeric_scale"].decode(Int?.self)
             let isIdentityStr = try? randomRow["is_identity"].decode(String?.self)
             let identityGeneration = try? randomRow["identity_generation"].decode(String?.self)
+            let formattedType = try? randomRow["formatted_type"].decode(String?.self)
+            let typeOID = try? randomRow["type_oid"].decode(Int64?.self)
 
             columns.append(ColumnInfo(
                 name: name,
@@ -2017,7 +2034,9 @@ actor DatabaseClient: PostgresClientProtocol {
                 numericPrecision: numericPrecision ?? nil,
                 numericScale: numericScale ?? nil,
                 isIdentity: (isIdentityStr ?? nil) == "YES",
-                identityGeneration: identityGeneration ?? nil
+                identityGeneration: identityGeneration ?? nil,
+                formattedType: formattedType ?? nil,
+                typeOID: (typeOID ?? nil).map(Int.init)
             ))
         }
         cachedColumns.set(cacheKey, columns)
