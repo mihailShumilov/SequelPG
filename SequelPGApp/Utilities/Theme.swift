@@ -121,19 +121,14 @@ enum Theme {
 extension Theme {
     /// Color used for the "type pill" decoration that follows a column name.
     /// Built-in PG types get violet; user-defined types get mauve; timestamps cyan;
-    /// json/jsonb amber. Falls back to violet for anything else.
+    /// json/jsonb amber. Classification lives in `ColumnTypeCategory`.
     static func typePillColor(dataType: String?, udtName: String? = nil) -> Color {
-        let dt = (dataType ?? "").lowercased()
-        let udt = (udtName ?? "").lowercased()
-        if dt == "json" || dt == "jsonb" || udt == "json" || udt == "jsonb" { return amber }
-        if dt.contains("timestamp") || dt.contains("time") || dt == "date" { return cyan }
-        if udt == "user-defined" || dt == "user-defined" { return mauve }
-        if udt.isEmpty || ["uuid", "text", "varchar", "char", "int2", "int4", "int8", "bool", "boolean",
-                           "smallint", "integer", "bigint", "numeric", "decimal", "real",
-                           "double precision", "float4", "float8", "bytea", "money"].contains(dt) {
-            return violet
+        switch ColumnTypeCategory.classify(dataType: dataType, udtName: udtName) {
+        case .json: return amber
+        case .temporal: return cyan
+        case .builtin: return violet
+        case .userDefined: return mauve
         }
-        return mauve
     }
 }
 

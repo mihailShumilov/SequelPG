@@ -155,6 +155,8 @@
 		0AA8F49F5BC84D6B837A9A69 /* MCPServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 657B061FBE704A7FA5B8D09C /* MCPServerTests.swift */; };
 		EB23774040C74599A842BC99 /* MCPReadOnlyQueryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A58923BCF4074F5ABDE1B3F7 /* MCPReadOnlyQueryTests.swift */; };
 		A66643A2445B418C833FDA54 /* MCPAuthorizationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8FE7713C90E4C12A03F203C /* MCPAuthorizationStore.swift */; };
+		34C974DC683C4846BCE22EDF /* ColumnTypeDisplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5F20EE08FE6404EB832A678 /* ColumnTypeDisplayTests.swift */; };
+		783EA056B7444BA29FF476B6 /* ColumnTypeCategory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00C18CE6D6FC4AB2B373C153 /* ColumnTypeCategory.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -326,6 +328,8 @@
 		657B061FBE704A7FA5B8D09C /* MCPServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerTests.swift; sourceTree = "<group>"; };
 		A58923BCF4074F5ABDE1B3F7 /* MCPReadOnlyQueryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPReadOnlyQueryTests.swift; sourceTree = "<group>"; };
 		D8FE7713C90E4C12A03F203C /* MCPAuthorizationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPAuthorizationStore.swift; sourceTree = "<group>"; };
+		D5F20EE08FE6404EB832A678 /* ColumnTypeDisplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnTypeDisplayTests.swift; sourceTree = "<group>"; };
+		00C18CE6D6FC4AB2B373C153 /* ColumnTypeCategory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnTypeCategory.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -399,6 +403,7 @@
 				AB10000000000000000052 /* TriggerInfo.swift */,
 				AB10000000000000000E01 /* ERDDiagram.swift */,
 				AB10000000000000000E02 /* ERDLayout.swift */,
+				00C18CE6D6FC4AB2B373C153 /* ColumnTypeCategory.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -548,6 +553,7 @@
 				454A8F4F5E174EC1A64FA4C2 /* ConnectionSSLTests.swift */,
 				70AE6245A51D4CAA99B0F23D /* QueryOutputFormattingTests.swift */,
 				657B061FBE704A7FA5B8D09C /* MCPServerTests.swift */,
+				D5F20EE08FE6404EB832A678 /* ColumnTypeDisplayTests.swift */,
 			);
 			path = SequelPGTests;
 			sourceTree = "<group>";
@@ -824,6 +830,7 @@
 				3FCAA5D81A7F443693E8690F /* MCPSettingsPane.swift in Sources */,
 				17135B5773774B1EB919A13B /* MCPClientInstaller.swift in Sources */,
 				A66643A2445B418C833FDA54 /* MCPAuthorizationStore.swift in Sources */,
+				783EA056B7444BA29FF476B6 /* ColumnTypeCategory.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -859,6 +866,7 @@
 				EB10F1393FE944748B047BEF /* ConnectionSSLTests.swift in Sources */,
 				5F00B0604FAA43A6AAAF0CF7 /* QueryOutputFormattingTests.swift in Sources */,
 				0AA8F49F5BC84D6B837A9A69 /* MCPServerTests.swift in Sources */,
+				34C974DC683C4846BCE22EDF /* ColumnTypeDisplayTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

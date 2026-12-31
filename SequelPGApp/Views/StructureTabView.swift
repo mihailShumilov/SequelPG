@@ -223,7 +223,10 @@ struct StructureTabView: View {
                 .width(min: 120, ideal: 200)
 
                 TableColumn("Type") { col in
-                    editableCell(column: col, field: .type, value: col.dataType, edit: edit)
+                    // Show and edit the catalog's real type (e.g.
+                    // "geography(Point,4326)") — never information_schema's
+                    // "USER-DEFINED", which would make an invalid ALTER TABLE.
+                    editableCell(column: col, field: .type, value: col.formattedType, edit: edit)
                 }
                 .width(min: 100, ideal: 150)
 

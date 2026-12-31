@@ -140,7 +140,7 @@ enum SQLCompletionProvider {
                     insertText: column.name,
                     label: column.name,
                     kind: .column,
-                    detail: column.dataType + (column.isPrimaryKey ? "  ·  PK" : "")
+                    detail: column.formattedType + (column.isPrimaryKey ? "  ·  PK" : "")
                 ))
             }
             return items
@@ -188,7 +188,7 @@ enum SQLCompletionProvider {
                 insertText: c.name,
                 label: c.name,
                 kind: .column,
-                detail: c.dataType + (c.isPrimaryKey ? "  ·  PK" : "")
+                detail: c.formattedType + (c.isPrimaryKey ? "  ·  PK" : "")
             )
         }
     }

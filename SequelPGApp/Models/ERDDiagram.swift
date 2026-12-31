@@ -167,7 +167,15 @@ extension ERDDiagram {
     }
 
     /// Renders a compact, human-friendly type label from `ColumnInfo`.
+    /// Prefers the catalog's formatted type, which already carries the typmod
+    /// ("character varying(255)", "numeric(12,4)", "geography(Point,4326)") and
+    /// names extension types instead of "USER-DEFINED".
     private static func displayType(for col: ColumnInfo) -> String {
+        if !col.formattedType.isEmpty, col.formattedType != col.dataType {
+            return col.formattedType
+        }
+        // ColumnInfo built without catalog metadata (mocks, tests): derive
+        // the label from the information_schema fields.
         if let len = col.characterMaximumLength, col.dataType.lowercased().contains("char") {
             return "\(col.dataType)(\(len))"
         }

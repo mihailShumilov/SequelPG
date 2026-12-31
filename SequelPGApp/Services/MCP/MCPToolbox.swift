@@ -288,7 +288,7 @@ struct MCPToolbox: MCPToolHandling {
         var lines = ["\(schema).\(table)" + (rowCount.map { $0 >= 0 ? " (~\($0) rows)" : "" } ?? "")]
         lines.append("Columns:")
         for column in columns.sorted(by: { $0.ordinalPosition < $1.ordinalPosition }) {
-            var line = "- \(column.name) \(column.udtName.flatMap { $0.isEmpty ? nil : $0 } ?? column.dataType)"
+            var line = "- \(column.name) \(column.formattedType)"
             if !column.isNullable {
                 line += " NOT NULL"
             }

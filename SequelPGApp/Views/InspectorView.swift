@@ -88,7 +88,7 @@ struct InspectorView: View {
             let value = tableVM.selectedRowData?.first { $0.column == column }?.value ?? .null
             FieldEditorView(
                 columnName: column,
-                dataType: colInfo?.dataType ?? "text",
+                dataType: colInfo?.formattedType ?? "text",
                 isNullable: colInfo?.isNullable ?? true,
                 initialValue: value,
                 onSave: { newText in
@@ -125,7 +125,14 @@ struct InspectorView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let dt = colInfo?.dataType {
-                    Tag(ColumnInfo.shortTypeName(dataType: dt, udtName: colInfo?.udtName), color: kind.badgeColor)
+                    Tag(
+                        ColumnInfo.shortTypeName(
+                            dataType: dt,
+                            udtName: colInfo?.udtName,
+                            formattedType: colInfo?.formattedType
+                        ),
+                        color: kind.badgeColor
+                    )
                 }
                 Spacer()
             }
@@ -166,7 +173,10 @@ struct InspectorView: View {
     private func rebuildColumnIndexIfNeeded() {
         let cols = tableVM.columns
         if columnInfoIndex.count == cols.count,
-           cols.allSatisfy({ columnInfoIndex[$0.name]?.dataType == $0.dataType })
+           cols.allSatisfy({
+               columnInfoIndex[$0.name]?.dataType == $0.dataType
+                   && columnInfoIndex[$0.name]?.formattedType == $0.formattedType
+           })
         {
             return
         }
